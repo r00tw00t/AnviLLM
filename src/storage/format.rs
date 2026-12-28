@@ -11,6 +11,7 @@ use crate::effort::Effort;
 use crate::files::File;
 use crate::page_check::{self, Check};
 use crate::pictures;
+use crate::skills;
 use crate::tidy::Hidden;
 use crate::tools::{Activity, Broken, Call, Line, State, Undo};
 use crate::transcript::Message;
@@ -46,9 +47,11 @@ pub struct List {
     /// Rounds of tools before the model pauses, by its name in the settings. An unknown one counts as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_limit: Option<String>,
+    #[serde(default, skip_serializing_if = "skills::Saved::is_nothing")]
+    pub skills: skills::Saved,
     #[serde(default)]
     pub forge: Option<bool>,
-    /// Neuron paths in the brain. Missing in older files, where they are on.
+    /// Neural paths in the brain. Missing in older files, where they are on.
     #[serde(default)]
     pub brain_paths: Option<bool>,
     /// By their names in the settings. An unknown one counts as none.

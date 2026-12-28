@@ -7,7 +7,7 @@ use super::place::is_here;
 use super::service::{is_command_code, Service};
 use crate::base64;
 use crate::effort::Effort;
-use crate::engine::{tools_json, Request, Role, Turn, SYSTEM};
+use crate::engine::{system as shared, tools_json, Request, Role, Turn};
 
 const ABOUT: &str = "\
 You are AnviLLM, an assistant in a window on the user's computer. You yourself run as a cloud \
@@ -23,7 +23,8 @@ const STOPPED: &str = "[The user stopped me while I was still thinking. My thoug
 
 /// The rules are the same for every model. Only what Qwen knows about itself is replaced.
 fn system(about: &str) -> String {
-    let rules = SYSTEM.split_once("\n\n").map_or(SYSTEM, |(_, rules)| rules);
+    let shared = shared();
+    let rules = shared.split_once("\n\n").map_or(&*shared, |(_, rules)| rules);
     format!("{about}\n\n{rules}")
 }
 

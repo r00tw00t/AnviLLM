@@ -76,7 +76,7 @@ fn faster(new: Speeds, old: Speeds) -> bool {
 pub fn search(now: Choice, free: Free, counts: &[usize], measure: &mut dyn FnMut(Choice, &str) -> Measured) -> Result<Outcome, Problem> {
     // The first one reads the model from the disk, so it doesn't count.
     measure(now, "Warming up")?;
-    let first = measure(now, "Your settings now")?;
+    let first = measure(now, "Your current settings")?;
     let (mut best, mut speed) = (now, first);
     let (threads, guesses) = others(now, free, counts);
 
@@ -90,13 +90,13 @@ pub fn search(now: Choice, free: Free, counts: &[usize], measure: &mut dyn FnMut
         Ok(())
     };
     for count in threads {
-        attempt(Choice { threads: count, ..best }, &format!("{count} processor threads"), &mut best, &mut speed)?;
+        attempt(Choice { threads: count, ..best }, &format!("{count} CPU threads"), &mut best, &mut speed)?;
     }
     for count in guesses {
         let about = match count {
-            0 => "Without guessing ahead".to_owned(),
-            1 => "Guessing 1 token ahead".to_owned(),
-            count => format!("Guessing {count} tokens ahead"),
+            0 => "Without speculative decoding".to_owned(),
+            1 => "Speculative decoding, 1 token".to_owned(),
+            count => format!("Speculative decoding, {count} tokens"),
         };
         attempt(Choice { guesses: count, ..best }, &about, &mut best, &mut speed)?;
     }
@@ -107,8 +107,8 @@ pub fn search(now: Choice, free: Free, counts: &[usize], measure: &mut dyn FnMut
     // The best of several is often only the luckiest, so it has to win once more.
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for _ in 0..PAIRS {
-        old.push(measure(now, "Checking the old settings again")?);
-        new.push(measure(best, "Checking the best ones again")?);
+        old.push(measure(now, "Testing the old settings again")?);
+        new.push(measure(best, "Testing the best settings again")?);
     }
     let (before, after) = (Speeds::middle(&old), Speeds::middle(&new));
     Ok(match faster(after, before) {

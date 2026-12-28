@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use super::{inside, place, process, rules};
+use super::{inside, joined, place, process, rules};
 use crate::tools::Call;
 
 const MOST_TIME: Duration = Duration::from_secs(120);
@@ -17,7 +17,8 @@ pub fn run(call: &Call, folder: &Path, cancel: &AtomicBool) -> Result<String, St
         return Err(format!("{} is not a folder.", place.name));
     }
     let root = place::existing(folder, ".")?.path;
-    if let Some(argument) = inside::led_out(&rules::plain_name(&words[0]), &words[1..], &place.path, &root) {
+    let name = rules::plain_name(&words[0]);
+    if let Some(argument) = inside::led_out(&name, &joined::apart(&name, &words[1..]), &place.path, &root) {
         return Err(format!("The argument {argument} can't be used: a link in it leads out of the project folder."));
     }
     let program = process::find(&words[0], folder)?;

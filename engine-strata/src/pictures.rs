@@ -36,7 +36,7 @@ pub struct Pictures {
     /// Numbers for each token of the model.
     width: Option<usize>,
     /// Told `true` when it starts to look at a picture, and `false` afterwards.
-    tell: Box<dyn Fn(bool)>,
+    tell: Box<dyn Fn(bool) + Send>,
 }
 
 /// Says that looking has ended, also after a problem.
@@ -61,13 +61,13 @@ fn id_of(bytes: &[u8]) -> PictureId {
 fn belongs(file: usize, model: Option<usize>) -> Result<()> {
     ensure!(
         model.is_none_or(|model| model == file),
-        "the file for pictures belongs to another model. Choose the one of this model in the settings"
+        "the vision file belongs to another model. Choose the one for this model in the settings"
     );
     Ok(())
 }
 
 impl Pictures {
-    pub fn new(config: &Config, tell: impl Fn(bool) + 'static) -> Self {
+    pub fn new(config: &Config, tell: impl Fn(bool) + Send + 'static) -> Self {
         // RustingStrata reads it when it opens the file.
         match config.picture_tokens {
             Some(most) => std::env::set_var("STRATA_IMAGE_MAX_TOKENS", most.to_string()),
@@ -102,7 +102,7 @@ impl Pictures {
     /// Gets a picture file ready for `Turn::pictures`. The file must not change afterwards.
     pub fn add(&mut self, path: &Path) -> Result<PictureId> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let bytes = std::fs::read(path).with_context(|| format!("can't open the picture {name}"))?;
+        let bytes = std::fs::read(path).with_context(|| format!("can't open the image {name}"))?;
         let id = id_of(&bytes);
         if let Some(known) = self.known.get_mut(&id) {
             // The same picture again, and the older file may be gone.
@@ -111,14 +111,14 @@ impl Pictures {
         }
         let _looking = look(&self.tell);
         // Its size is enough here. The rest is only read when the model looks at it.
-        let size = dimensions_from_bytes(&bytes).map_err(|_| anyhow!("{name} is not a picture that can be read"))?;
+        let size = dimensions_from_bytes(&bytes).map_err(|_| anyhow!("{name} is not a readable image"))?;
         if self.projector.is_none() {
-            let file = self.file.as_ref().context("no model for pictures")?;
-            let projector = VisionProjector::open(file).context("the model for pictures did not load")?;
+            let file = self.file.as_ref().context("no vision model")?;
+            let projector = VisionProjector::open(file).context("the vision model did not load")?;
             belongs(projector.cfg().projection_dim, self.width)?;
             self.projector = Some(projector);
         }
-        let projector = self.projector.as_ref().context("no model for pictures")?;
+        let projector = self.projector.as_ref().context("no vision model")?;
         let grid = projector.count_tokens(size.0, size.1)?;
         self.known.insert(id, Known { path: path.to_owned(), grid });
         Ok(id)
@@ -136,13 +136,13 @@ impl Pictures {
     /// It takes seconds and can't be interrupted.
     fn look_at(&self, runner: &mut dyn Runner, id: PictureId) -> Result<Rows> {
         let known = self.known.get(&id).context("unknown picture")?;
-        let projector = self.projector.as_ref().context("no model for pictures")?;
+        let projector = self.projector.as_ref().context("no vision model")?;
         let _looking = look(&self.tell);
         let begin = std::time::Instant::now();
-        let picture = decode_bytes(&std::fs::read(&known.path)?).context("a picture could not be read")?;
+        let picture = decode_bytes(&std::fs::read(&known.path)?).context("an image could not be read")?;
         let see = || encode_image(projector, &picture);
         let (rows, across, down) = runner.look(projector, self.on_card, known.grid, &see)?;
-        ensure!((across, down) == known.grid, "a picture has changed");
+        ensure!((across, down) == known.grid, "an image has changed");
         if std::env::var_os("ANVILLM_DEBUG_TIMING").is_some() {
             eprintln!("[picture] {across} x {down} tokens, looked {:.2} s", begin.elapsed().as_secs_f64());
         }

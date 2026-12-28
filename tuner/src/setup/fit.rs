@@ -10,7 +10,7 @@ const SMALL: u64 = 10_000_000_000;
 /// The best one that fits, and then a smaller one for those who don't want to load that much.
 pub fn suggest<'a>(models: &'a [Model], computer: &Computer) -> Result<Vec<&'a Model>, String> {
     if let (Some(card), None) = (&computer.card, computer.card_gb) {
-        return Err(format!("The size of the graphics card's memory could not be read ({card}). Restart the computer and try again."));
+        return Err(format!("The size of the GPU's memory could not be read ({card}). Restart the computer and try again."));
     }
     let ram = computer.ram_gb.unwrap_or(0);
     let fits = |model: &&Model| model.fits.iter().any(|&(least_ram, least_card)| ram >= least_ram && usable_gb(computer) >= least_card);
@@ -34,13 +34,10 @@ pub fn note(best: &Model, computer: &Computer) -> String {
     }
     let runs = match &computer.card {
         _ if usable_gb(computer) > 0 => "This is a small model. It fits this computer, but makes more mistakes than a large one.".to_owned(),
-        Some(card) => format!("{card} is too old for AnviLLM, so a small model runs on the processor. Answers are slower and simpler."),
-        None if cfg!(target_os = "linux") => "No NVIDIA graphics card was found, so a small model runs on the processor. Answers are slower \
-            and simpler. If there is a card, install the NVIDIA driver of your system, on Debian also the package libcuda1, \
-            restart the computer and open Auto tune again."
+        Some(card) => format!("{card} is too old for AnviLLM, so a small model runs on the CPU. Answers are slower and simpler."),
+        None if cfg!(target_os = "linux") => "No NVIDIA GPU was found, so a small model runs on the CPU. Answers are slower and simpler. If you have one, install the NVIDIA driver for your system (on Debian also the package libcuda1), restart the computer and open Auto tune again."
             .to_owned(),
-        None => "No NVIDIA graphics card was found, so a small model runs on the processor. Answers are slower and simpler. \
-            If there is a card, install its newest driver from nvidia.com and open Auto tune again."
+        None => "No NVIDIA GPU was found, so a small model runs on the CPU. Answers are slower and simpler. If you have one, install its latest driver from nvidia.com and open Auto tune again."
             .to_owned(),
     };
     format!("{runs} Qwen4 35B-A3B needs 16 GB of RAM and a GeForce GTX 10 or newer with 6 GB.")
@@ -84,7 +81,7 @@ mod tests {
             Ok::<_, String>((best.name.clone(), note(best, computer)))
         };
         let (name, note) = best(&Computer { ram_gb: Some(64), ..Computer::default() }).unwrap();
-        assert!(name == "Qwen3.5 2B" && note.starts_with("No NVIDIA graphics card"));
+        assert!(name == "Qwen3.5 2B" && note.starts_with("No NVIDIA GPU"));
         let old = Computer { card: Some("GeForce GTX 980 Ti".into()), card_gb: Some(6), card_level: Some((5, 2)), ram_gb: Some(16), ..Computer::default() };
         let (name, note) = best(&old).unwrap();
         assert!(name == "Qwen3.5 2B" && note.starts_with("GeForce GTX 980 Ti is too old"));

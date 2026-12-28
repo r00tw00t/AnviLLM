@@ -24,7 +24,7 @@ pub struct Container(PSID);
 
 impl Container {
     pub fn new() -> Result<Self, String> {
-        let (name, about) = (wide(NAME), wide("AnviLLM looks at pages in here, without a network"));
+        let (name, about) = (wide(NAME), wide("AnviLLM checks web pages in here, without network access"));
         let mut sid = null_mut();
         // SAFETY: the texts end with a zero, and an empty list of rights has no address.
         let result = unsafe {
@@ -35,7 +35,7 @@ impl Container {
             }
         };
         if result != 0 || sid.is_null() {
-            return Err(format!("Windows gave no locked room for it ({result:#x})"));
+            return Err(format!("Windows could not create an app container for it ({result:#x})"));
         }
         Ok(Self(sid))
     }
@@ -50,12 +50,12 @@ impl Container {
         // SAFETY: both texts are given by Windows, end with a zero, and are freed once.
         unsafe {
             if ConvertSidToStringSidW(self.0, &mut text) == 0 {
-                return Err("the locked room has no name".to_owned());
+                return Err("the app container has no name".to_owned());
             }
             let result = GetAppContainerFolderPath(text, &mut path);
             LocalFree(text.cast());
             if result != 0 || path.is_null() {
-                return Err(format!("the locked room has no folder ({result:#x})"));
+                return Err(format!("the app container has no folder ({result:#x})"));
             }
             let length = (0..).take_while(|&at| *path.add(at) != 0).count();
             let folder = OsString::from_wide(std::slice::from_raw_parts(path, length));

@@ -1,10 +1,10 @@
 //! Tool calls in the form that services use, and back. The window keeps every call the way Qwen
 //! writes it (see `tools/parse.rs`), so a chat can go from one model to another and back.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::json::Inside;
-use crate::tools::{self, Call, Kind, JSON_VALUE};
+use crate::tools::{self, JSON_VALUE};
 
 /// The calls of an answer as they arrive: in pieces, and maybe several at once.
 #[derive(Default)]
@@ -173,7 +173,7 @@ pub fn apart(source: &str, next: &mut usize) -> (String, Vec<Value>) {
     let calls = reply.calls.iter().map(|call| {
         *next += 1;
         let (name, arguments) = match call {
-            Ok(call) => (call.tool.name, arguments(call)),
+            Ok(call) => (call.tool.name, Value::from(call.values()).to_string()),
             // Its result tells the model what was wrong with it.
             Err(_) => ("unreadable_call", "{}".to_owned()),
         };
@@ -183,21 +183,6 @@ pub fn apart(source: &str, next: &mut usize) -> (String, Vec<Value>) {
     });
     let calls = calls.collect();
     (reply.text.trim().to_owned(), calls)
-}
-
-fn arguments(call: &Call) -> String {
-    let values: Map<String, Value> = call.arguments.iter().map(|(key, value)| {
-        let kind = call.tool.parameters.iter().find(|parameter| parameter.name == key).map(|found| found.kind);
-        let read = || serde_json::from_str::<Value>(value.trim()).ok();
-        let value = match kind {
-            Some(Kind::Number) => read().filter(Value::is_number),
-            Some(Kind::Switch) => read().filter(Value::is_boolean),
-            Some(Kind::Words) => read().filter(Value::is_array),
-            _ => None,
-        };
-        (key.clone(), value.unwrap_or_else(|| call.get(key).unwrap_or_default().into()))
-    }).collect();
-    Value::from(values).to_string()
 }
 
 #[cfg(test)]

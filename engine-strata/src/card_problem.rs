@@ -13,19 +13,17 @@ pub fn card_problem(problem: &anyhow::Error, config: &Config) -> Option<String> 
     let usual_types = config.cache_type_k == usual.cache_type_k && config.cache_type_v == usual.cache_type_v;
     Some(match problem.downcast_ref::<CannotRun>()? {
         CannotRun::TooOld(_) => {
-            "This graphics card is too old for AnviLLM. It needs a GeForce GTX 10 or newer.".to_owned()
+            "This GPU is too old for AnviLLM. It needs a GeForce GTX 10 series or newer.".to_owned()
         }
         CannotRun::NoKernels(_) if !usual_types => {
-            "With this graphics card, AnviLLM can keep the chat only as q8_0. Choose q8_0 for \
-             \"Chat memory, keys\" and \"Chat memory, values\" in Settings, then load the model again."
+            "On this GPU, AnviLLM only supports a q8_0 KV cache. Choose q8_0 for \"KV cache type (keys)\" and \"KV cache type (values)\" in Settings, then reload the model."
                 .to_owned()
         }
         CannotRun::NoKernels(_) => {
-            "This copy of AnviLLM has no code for this graphics card. Installing it again may help.".to_owned()
+            "This copy of AnviLLM has no code for this GPU. Reinstalling it may help.".to_owned()
         }
         CannotRun::Refused => format!(
-            "The graphics card's driver didn't take AnviLLM's code. Install the newest driver from nvidia.com, \
-             then start AnviLLM again. ({problem:#})"
+            "The GPU driver rejected AnviLLM's code. Install the latest driver from nvidia.com, then restart AnviLLM. ({problem:#})"
         ),
     })
 }
@@ -42,7 +40,7 @@ mod tests {
             card_problem(&anyhow::Error::from(why).context("CUDA init").context("loading"), config).unwrap()
         };
         assert!(said(CannotRun::TooOld("sm_52".into()), &usual).contains("too old"));
-        assert!(said(CannotRun::NoKernels("sm_61".into()), &other).contains("Chat memory, values"));
+        assert!(said(CannotRun::NoKernels("sm_61".into()), &other).contains("KV cache type (values)"));
         assert!(said(CannotRun::NoKernels("sm_70".into()), &usual).contains("no code"));
         let driver = card_problem(&anyhow::anyhow!("CUDA_ERROR_INVALID_IMAGE").context(CannotRun::Refused), &usual);
         assert!(driver.unwrap().contains("CUDA_ERROR_INVALID_IMAGE"));

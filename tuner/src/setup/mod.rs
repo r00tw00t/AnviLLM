@@ -107,12 +107,12 @@ fn look_at_folder(ui: &TuneWindow, all: &Shared) {
     let missing = fetch::missing(&choices.list, model, folder);
     let room = fetch::has_room(missing, folder);
     view.set_enough_room(room.is_ok());
-    let slow = "This drive is a hard disk, and answers come slowly from one. An SSD is much better.";
+    let slow = "This drive is a hard disk, which makes answers slow. An SSD is much better.";
     view.set_folder_note(match room {
         Err(problem) => problem.into(),
         Ok(()) if disk::is_slow(folder) => slow.into(),
-        Ok(()) if missing == 0 => "It is there already and only has to be checked.".into(),
-        Ok(()) if missing < all_bytes => format!("{} % is there already, and it goes on from there.", (all_bytes - missing) * 100 / all_bytes).into(),
+        Ok(()) if missing == 0 => "It is already downloaded and only has to be verified.".into(),
+        Ok(()) if missing < all_bytes => format!("{}% is already downloaded. It resumes from there.", (all_bytes - missing) * 100 / all_bytes).into(),
         Ok(()) => "".into(),
     });
 }
@@ -149,7 +149,7 @@ fn download(ui: &TuneWindow, all: &Shared, stop: &Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let _awake = awake::Awake::new();
         let mut shown = progress::Progress::new(weak.clone(), &list, &model);
-        let ended = fetch::model(&list, &model, &folder, &mut |doing, done| {
+        let ended = fetch::model(&list, &model, &folder, crate::downloads::notes().as_deref(), &mut |doing, done| {
             shown.tell(doing, done);
             !stop.load(Ordering::Relaxed)
         });

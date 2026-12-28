@@ -3,14 +3,13 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 use super::place::plain;
-#[cfg(windows)]
-use crate::windows_job::Limits;
+use crate::program_family::{Family, Room};
 
 /// Kept from the start and from the end of what a program prints.
 const HEAD: usize = 3_000;
@@ -20,7 +19,7 @@ const LAST_WORDS: Duration = Duration::from_secs(2);
 
 /// What a program may know about its surroundings. Everything else, such as keys and tokens, is
 /// kept from it.
-const ENVIRONMENT: &str = "PATH PATHEXT SystemRoot SystemDrive WINDIR COMSPEC TEMP TMP USERPROFILE \
+pub const ENVIRONMENT: &str = "PATH PATHEXT SystemRoot SystemDrive WINDIR COMSPEC TEMP TMP USERPROFILE \
     HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA ProgramData ProgramFiles ProgramFiles(x86) \
     CommonProgramFiles CommonProgramFiles(x86) NUMBER_OF_PROCESSORS PROCESSOR_ARCHITECTURE \
     PROCESSOR_IDENTIFIER OS HOME CARGO_HOME RUSTUP_HOME RUSTUP_TOOLCHAIN RUSTFLAGS INCLUDE LIB \
@@ -78,7 +77,7 @@ pub fn run(
         .env("NO_COLOR", "1")
         .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_NET_OFFLINE", "true");
-    let mut family = Family::start(&mut command)?;
+    let mut family = Family::start(&mut command, Room::Tool)?;
     let errors = collect(family.child.stderr.take());
     let output = collect(family.child.stdout.take());
 
@@ -106,48 +105,6 @@ pub fn run(
         }
     }
     Ok(Finished { code: status.and_then(|status| status.code()), too_slow, output: all })
-}
-
-/// A program and everything it starts.
-struct Family {
-    child: Child,
-    #[cfg(windows)]
-    job: crate::windows_job::Job,
-}
-
-impl Family {
-    #[cfg(windows)]
-    fn start(command: &mut Command) -> Result<Self, String> {
-        use std::os::windows::process::CommandExt;
-        const NO_WINDOW: u32 = 0x0800_0000;
-        let job = crate::windows_job::Job::new(Limits::TOOLS).ok_or("Windows can't hold the program together.")?;
-        let mut child =
-            command.creation_flags(NO_WINDOW).spawn().map_err(|error| error.to_string())?;
-        if !job.add(&child) {
-            let _ = child.kill();
-            return Err("Windows can't hold the program together.".to_owned());
-        }
-        Ok(Self { child, job })
-    }
-
-    #[cfg(not(windows))]
-    fn start(command: &mut Command) -> Result<Self, String> {
-        use std::os::unix::process::CommandExt;
-        let child = command.process_group(0).spawn().map_err(|error| error.to_string())?;
-        Ok(Self { child })
-    }
-
-    fn end(&mut self) {
-        #[cfg(windows)]
-        self.job.end();
-        #[cfg(not(windows))]
-        let _ = Command::new("kill")
-            .args(["-9", "--", &format!("-{}", self.child.id())])
-            .stderr(Stdio::null())
-            .status();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 /// Read everything, so the program never waits, but keep only the start and the end.

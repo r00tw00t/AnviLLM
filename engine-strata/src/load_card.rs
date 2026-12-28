@@ -10,8 +10,8 @@ use rusting_strata::model::Model;
 
 use crate::free_vram::free_vram_mib;
 use crate::load::SWAP_EVERY;
-use crate::room::load_with_room;
-use crate::{measured, smaller_parts, Config};
+use crate::tries::Tries;
+use crate::{smaller_parts, Config};
 
 /// What was done before, for the debug lines.
 pub struct Before {
@@ -20,17 +20,24 @@ pub struct Before {
     pub model: Duration,
     /// Bytes of the file's names and tables.
     pub names: usize,
+    /// What was free of the card, in MiB.
+    pub free_mib: Option<usize>,
 }
 
-pub fn load<'m>(config: &Config, file: &Gguf, model: &'m Model<'m>, before: Before) -> Result<GpuModel<'m>> {
+pub fn load<'m>(
+    config: &Config,
+    file: &Gguf,
+    model: &'m Model<'m>,
+    before: &Before,
+    tries: &mut Tries,
+) -> Result<GpuModel<'m>> {
     let debug = std::env::var_os("ANVILLM_DEBUG_TIMING").is_some();
-    let free_before = free_vram_mib();
     let mut cuda_before: Option<usize> = None;
     let (mut open_time, mut gpu_time) = (Duration::ZERO, Duration::ZERO);
     // A model without the part for guessing has nothing to guess with, and some refuse to be asked.
     let drafts = if model.cfg.n_nextn > 0 { config.drafts } else { 0 };
-    let (mut gpu, room) = smaller_parts::load(config.chunk, model.cfg.is_moe(), |chunk| {
-        load_with_room(config.expert_mib, measured::rest(config), free_before, |careful| {
+    let mut gpu = smaller_parts::load(config.chunk, model.cfg.is_moe(), |chunk| {
+        tries.load(|now| {
             let started = Instant::now();
             let cards = backend::open_all(Some("cuda"), &[0])?;
             cuda_before = cards.first().and_then(|card| card.mem_info().ok()).map(|(free, _)| free >> 20);
@@ -39,17 +46,17 @@ pub fn load<'m>(config: &Config, file: &Gguf, model: &'m Model<'m>, before: Befo
             }
             open_time = started.elapsed();
             // Would refuse everything that comes after the experts, when they fill the card on purpose.
-            backend::set_margin_floor(careful);
-            let free = [config.free_vram_mib << 20];
+            backend::set_margin_floor(now.careful);
+            let free = [now.free_mib << 20];
             let started = Instant::now();
             let loaded = GpuModel::load_split_from(model, cards, config.context, chunk, &free, None, drafts, 1, None, 0)
-                .context("the model did not fit on the graphics card");
+                .context("the model did not fit on the GPU");
             gpu_time = started.elapsed();
             loaded
         })
     })?;
     if debug {
-        let free_after = free_vram_mib();
+        let (now, free_after) = (tries.now(), free_vram_mib());
         let (built, stash, parked) = gpu.host_memory();
         let mib = |bytes: usize| bytes as f64 / 1048576.0;
         eprintln!(
@@ -62,9 +69,9 @@ pub fn load<'m>(config: &Config, file: &Gguf, model: &'m Model<'m>, before: Befo
             gpu_time.as_secs_f64(), before.begin.elapsed().as_secs_f64(),
         );
         eprintln!(
-            "[room] free before {free_before:?} MiB (nvidia-smi), cuda heap free before {cuda_before:?} MiB, \
-             first {:?} MiB, used {:?} MiB, fixed {}, tries {}, free after {free_after:?} MiB",
-            room.first, room.used, config.expert_mib.is_some(), room.tries,
+            "[room] free before {:?} MiB (nvidia-smi), cuda heap free before {cuda_before:?} MiB, \
+             first {:?} MiB, used {:?} MiB, kept free {} MiB, fixed {}, tries {}, free after {free_after:?} MiB",
+            before.free_mib, tries.first().room, now.room, now.free_mib, config.expert_mib.is_some(), tries.count(),
         );
     }
     gpu.short = 32;

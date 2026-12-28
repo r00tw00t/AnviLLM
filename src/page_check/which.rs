@@ -35,15 +35,15 @@ pub fn rounds(messages: &[Message]) -> usize {
     checks.filter(|check| !check.for_model.is_empty()).count()
 }
 
-fn last_answer(messages: &[Message]) -> &[Message] {
+pub fn last_answer(messages: &[Message]) -> &[Message] {
     messages.len().checked_sub(1).map_or(&[], |last| &messages[exchange::around(messages, last)])
 }
 
-fn calls(messages: &[Message]) -> impl Iterator<Item = &Activity> {
+pub fn calls(messages: &[Message]) -> impl Iterator<Item = &Activity> {
     messages.iter().flat_map(|message| &message.tools).filter(|activity| activity.state == State::Done)
 }
 
-fn changed(activity: &Activity) -> Option<&str> {
+pub fn changed(activity: &Activity) -> Option<&str> {
     activity.call.as_ref().ok().filter(|call| call.tool.changes_files)?.get("path")
 }
 

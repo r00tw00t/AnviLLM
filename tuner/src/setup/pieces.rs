@@ -103,7 +103,7 @@ impl Work<'_> {
         while !self.stop.load(Relaxed) {
             let problem = match self.attempt(at) {
                 Ok(_) => return,
-                Err(Failed::ForGood(problem)) => return self.fail(format!("The download can't go on: {problem}.")),
+                Err(Failed::ForGood(problem)) => return self.fail(format!("The download can't continue: {problem}.")),
                 Err(Failed::Connection(problem)) => problem,
             };
             // What the other connections bring counts too.
@@ -111,8 +111,8 @@ impl Work<'_> {
             in_vain = if done > seen { 0 } else { in_vain + 1 };
             seen = done;
             if in_vain == TRIES {
-                let kept = "What has arrived is kept. Press Download to go on from there.";
-                return self.fail(format!("The connection doesn't come back ({problem}). {kept}"));
+                let kept = "What has been downloaded is kept. Press Download to resume.";
+                return self.fail(format!("The connection could not be restored ({problem}). {kept}"));
             }
             self.waiting.fetch_add(1, Relaxed);
             let until = Instant::now() + Duration::from_secs(PAUSES[in_vain.min(PAUSES.len() - 1)]);
@@ -182,7 +182,7 @@ pub fn load(address: &str, part: &Path, size: u64, piece: u64, tell: Tell) -> Re
             }
             if noted.elapsed() > NOTE {
                 if let Err(error) = work.note(&file) {
-                    work.fail(format!("The download can't go on: {error}."));
+                    work.fail(format!("The download can't continue: {error}."));
                 }
                 noted = Instant::now();
             }

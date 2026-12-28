@@ -8,12 +8,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::Duration;
 
-use super::catalog::{OPEN_FILE, RUN_COMMAND, VERIFY_FILE};
+use super::added::is_added;
+use super::catalog::{OPEN_FILE, READ_SKILL, RUN_COMMAND, VERIFY_FILE};
 use super::diff::compare;
 use super::{Call, Line, Outcome, ToolRunner};
 pub use launch::launch;
 pub use open::find as find_to_open;
+pub use place::find as find_inside;
+pub use process::ENVIRONMENT;
+pub use rules::refused_program;
+pub use text::read as load_text;
+use crate::{mcp, skills};
 use change::{plan, Change, THERE_ALREADY};
 pub use undo::{forget as forget_copy, is_kept, keep_in as keep_copies_in, tidy as tidy_copies, turn, Undo};
 use parts::{key, Parts, Step};
@@ -23,6 +30,7 @@ mod command;
 mod edit;
 mod inside;
 mod instead;
+mod joined;
 mod launch;
 mod look;
 mod open;
@@ -31,6 +39,7 @@ mod page;
 mod parts;
 mod place;
 mod process;
+mod readable;
 mod rules;
 mod search;
 #[cfg(test)]
@@ -39,9 +48,14 @@ mod text;
 mod undo;
 mod verify;
 
+/// Saving takes milliseconds. A drive that doesn't answer must not hold the window up for long.
+const SAVED_BY: Duration = Duration::from_secs(2);
+
 #[derive(Default)]
 pub struct RealRunner {
     running: Option<(Receiver<Outcome>, Arc<AtomicBool>)>,
+    /// What runs is saving a file.
+    saving: bool,
     parts: Parts,
     /// The file in parts that is being saved. Its parts are kept until that has worked.
     finishing: Option<(PathBuf, String)>,
@@ -93,6 +107,7 @@ impl RealRunner {
         // The folder is only known once the chats are opened, which is after this runner is made.
         let copies = self.copies.clone().or_else(|| undo::folder().map(PathBuf::from));
         let last = self.changed.get(&change.place.name).cloned();
+        self.saving = true;
         self.finish_with(move |_| {
             let undo = undo::prepare(copies.as_deref(), &change, last);
             let result = change.save();
@@ -103,9 +118,25 @@ impl RealRunner {
     }
 }
 
+impl RealRunner {
+    /// `key` is that of a file in parts.
+    fn ended(&mut self, mut outcome: Outcome, key: Option<(PathBuf, String)>) -> Outcome {
+        if let Some(key) = key {
+            outcome.for_model = self.parts.end(&key, outcome.worked, outcome.for_model);
+        }
+        if let Some(undo) = &outcome.undo {
+            self.changed.insert(undo.name.clone(), undo.clone());
+        }
+        outcome
+    }
+}
+
 impl ToolRunner for RealRunner {
     fn preview(&mut self, call: &Call, folder: &Path) -> Result<Vec<Line>, String> {
         self.shown = None;
+        if is_added(call.tool) {
+            return Ok(mcp::preview(call));
+        }
         let Some(change) = self.change(call, folder)? else {
             return Ok(Vec::new());
         };
@@ -128,12 +159,20 @@ impl ToolRunner for RealRunner {
                 Err(reason) => self.run(|_| Err(reason)),
             };
         }
+        if is_added(call.tool) {
+            let job = mcp::job(call);
+            return self.run(move |cancel| job?.run(cancel));
+        }
+        if call.tool.name == READ_SKILL {
+            let job = skills::job(call);
+            return self.run(move |_| job?());
+        }
         let (call, folder) = (call.clone(), folder.to_owned());
         self.run(move |cancel| match call.tool.name {
-            "read_file" => look::read(&call, &folder),
+            "read_file" => look::read(&call, &folder, cancel),
             "list_dir" => look::list(&call, &folder),
             "search_file" => search::search(&call, &folder, cancel),
-            "get_file_outline" => outline::outline(&call, &folder),
+            "get_file_outline" => outline::outline(&call, &folder, cancel),
             VERIFY_FILE => verify::verify(&call, &folder, cancel),
             OPEN_FILE => open::open(&call, &folder),
             RUN_COMMAND => command::run(&call, &folder, cancel),
@@ -158,32 +197,34 @@ impl ToolRunner for RealRunner {
 
     fn poll(&mut self) -> Option<Outcome> {
         let (receive, _) = self.running.as_ref()?;
-        let mut result = match receive.try_recv() {
+        let result = match receive.try_recv() {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => outcome(Err("The tool broke off.".to_owned()), Vec::new()),
         };
-        if let Some(key) = self.finishing.take() {
-            result.for_model = self.parts.end(&key, result.worked, result.for_model);
-        }
         self.running = None;
-        if let Some(undo) = &result.undo {
-            self.changed.insert(undo.name.clone(), undo.clone());
-        }
-        Some(result)
+        self.saving = false;
+        let key = self.finishing.take();
+        Some(self.ended(result, key))
     }
 
-    fn cancel(&mut self) {
-        self.finishing = None;
-        if let Some((_, cancel)) = self.running.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
+    fn cancel(&mut self) -> Option<Outcome> {
+        self.shown = None;
+        let (receive, cancel) = self.running.take()?;
+        cancel.store(true, Ordering::Relaxed);
+        let saving = std::mem::take(&mut self.saving);
+        // Without its result the file would be changed and nothing would offer to undo that.
+        let outcome = saving.then(|| receive.recv_timeout(SAVED_BY).ok()).flatten().filter(|outcome| outcome.worked);
+        let key = self.finishing.take();
+        outcome.map(|outcome| self.ended(outcome, key))
     }
 
     fn new_question(&mut self) {
+        self.shown = None;
         self.parts.forget();
         self.refused.clear();
         self.changed.clear();
+        readable::forget();
     }
 }
 

@@ -19,7 +19,7 @@ pub struct Places {
 
 impl Places {
     pub fn here() -> Result<Self, String> {
-        let unknown = || "Windows doesn't say where this user's files are.".to_owned();
+        let unknown = || "Windows didn't return the location of this user's files.".to_owned();
         Ok(Self {
             saved: Storage::default_folder().ok_or_else(unknown)?,
             model_settings: options::place()?,
@@ -37,6 +37,12 @@ pub fn files(folder: &Path, fits: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let ours = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()));
     ours.filter(|entry| entry.file_name().to_str().is_some_and(&fits)).map(|entry| entry.path()).collect()
+}
+
+/// Folders that are there and don't let anyone look inside. What lies in them stays, and the user has to hear it.
+pub fn unreadable<'t>(folders: impl IntoIterator<Item = &'t Path>) -> Vec<String> {
+    let there = folders.into_iter().filter(|folder| folder.symlink_metadata().is_ok_and(|about| about.is_dir()));
+    there.filter_map(|folder| Some(format!("{} ({})", folder.display(), std::fs::read_dir(folder).err()?))).collect()
 }
 
 pub fn bytes(files: &[PathBuf]) -> u64 {

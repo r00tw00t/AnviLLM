@@ -3,6 +3,7 @@
 //! This looks at the words of a path only. The real tools also follow links on the disk, in
 //! `real/place.rs`.
 
+use super::added::is_added;
 use super::hidden::is_hidden;
 use super::Call;
 
@@ -11,13 +12,18 @@ const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
 
 /// Why the call may not run, written for the model.
 pub fn refuse(call: &Call) -> Option<String> {
+    if is_added(call.tool) {
+        // It works where its own program does, and the user is told so.
+        return None;
+    }
     ["path", "cwd"].into_iter().filter_map(|name| call.get(name)).find_map(|path| {
         let reason = problem(path)?;
         Some(format!("{path} can't be used: {reason}. Use a path inside the project folder."))
     })
 }
 
-fn problem(path: &str) -> Option<&'static str> {
+/// What is wrong with the words of a path, seen from the folder it must stay in.
+pub fn problem(path: &str) -> Option<&'static str> {
     if path.trim().is_empty() {
         return Some("it is empty");
     }
@@ -43,7 +49,7 @@ fn problem(path: &str) -> Option<&'static str> {
     })
 }
 
-fn is_device(name: &str) -> bool {
+pub fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_lowercase();
     let port = stem.strip_prefix("com").or(stem.strip_prefix("lpt"));
     // Windows counts the small raised digits as numbers too.

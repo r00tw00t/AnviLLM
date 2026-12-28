@@ -17,13 +17,13 @@ impl Address {
     pub fn read(text: &str) -> Result<Self, String> {
         let text = text.trim().trim_end_matches('/');
         if text.is_empty() {
-            return Err("Type the address of the service first".to_owned());
+            return Err("Enter the server address first".to_owned());
         }
         let text = text.strip_suffix("/chat/completions").unwrap_or(text);
         let (secure, rest) = match text.split_once("://") {
             Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (true, rest),
             Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => (false, rest),
-            _ => return Err("The address has to begin with https://".to_owned()),
+            _ => return Err("The address must start with https://".to_owned()),
         };
         let (place, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
         let (host, port) = match place.split_once(':') {
@@ -32,11 +32,11 @@ impl Address {
         };
         let fits = |letter: char| letter.is_ascii_alphanumeric() || ".-_~/%".contains(letter);
         if host.is_empty() || !host.chars().all(|letter| letter != '/' && fits(letter)) || !path.chars().all(fits) {
-            return Err("This does not look like an address".to_owned());
+            return Err("This doesn't look like an address".to_owned());
         }
         let host = host.to_lowercase();
         if !secure && !is_here(&host) {
-            return Err("Only https:// is safe for your key. http:// is for this computer".to_owned());
+            return Err("Only https:// is safe for your API key. http:// only works for this computer".to_owned());
         }
         Ok(Self { secure, host, port, path: path.to_owned() })
     }

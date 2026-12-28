@@ -3,7 +3,7 @@
 //! This keeps honest mistakes and simple tricks away. It is no wall: `cargo test` runs whatever
 //! code is in the project, and rustc runs macros that it built before. So Auto asks before each of them.
 
-use super::{inside, instead::instead};
+use super::{inside, instead::instead, joined};
 use crate::tools::hidden::is_hidden;
 
 /// Compilers and cargo. No shells and no interpreters, which would run any text as a program.
@@ -35,9 +35,10 @@ pub fn check(words: &[String]) -> Result<(), String> {
         return Err("The command is too long for the user to check.".to_owned());
     }
     let program = &plain_name(program);
-    if !PROGRAMS.contains(&program.as_str()) {
-        return Err(format!("{program} can't be run. These can: {}.{}", PROGRAMS.join(", "), instead(program)));
+    if let Some(reason) = refused_program(program) {
+        return Err(reason);
     }
+    let arguments = &joined::apart(program, arguments);
     for (at, argument) in arguments.iter().enumerate() {
         let before = at.checked_sub(1).map(|at| arguments[at].as_str());
         if let Some(reason) = problem(program, argument, before) {
@@ -48,6 +49,13 @@ pub fn check(words: &[String]) -> Result<(), String> {
         "cargo" => check_cargo(arguments),
         _ => Ok(()),
     }
+}
+
+/// Why this program never runs, or `None` for one that may.
+pub fn refused_program(program: &str) -> Option<String> {
+    let program = &plain_name(program);
+    let refused = !PROGRAMS.contains(&program.as_str());
+    refused.then(|| format!("{program} can't be run. These can: {}.{}", PROGRAMS.join(", "), instead(program)))
 }
 
 /// `CL.EXE` as `cl`.

@@ -20,6 +20,11 @@ use format::{SavedChat, VERSION};
 use crate::{pictures, tools};
 use crate::transcript::Message;
 
+#[derive(serde::Deserialize)]
+struct Version {
+    version: u32,
+}
+
 #[derive(Clone)]
 pub struct Storage {
     folder: PathBuf,
@@ -52,10 +57,11 @@ impl Storage {
 
     fn list(&self) -> io::Result<Option<List>> {
         let file = self.folder.join("list.json");
+        // Asked first, because a newer list may be nothing that this version can read.
+        if read::<Version>(&file).is_ok_and(|saved| saved.version > VERSION) {
+            return Err(io::Error::other("the chats were saved by a newer version"));
+        }
         let (found, mut list) = match read::<List>(&file) {
-            Ok(list) if list.version > VERSION => {
-                return Err(io::Error::other("the chats were saved by a newer version"));
-            }
             Ok(list) => (true, list),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (false, List::default()),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -152,9 +158,15 @@ impl Storage {
         self.folder.join("undo")
     }
 
+    /// The chat's own file goes first. When it has to stay, its pictures and copies stay with it.
     pub fn delete_chat(&self, id: &str) -> io::Result<()> {
         let _ = self.late.wait();
-        if let Ok(chat) = self.read_chat(id) {
+        let chat = self.read_chat(id);
+        match std::fs::remove_file(self.chat_file(id)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        if let Ok(chat) = chat {
             for name in chat.picture_names() {
                 pictures::delete(&self.pictures(), name);
             }
@@ -162,10 +174,7 @@ impl Storage {
                 tools::forget_copy(&self.copies(), copy);
             }
         }
-        match std::fs::remove_file(self.chat_file(id)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 }
 

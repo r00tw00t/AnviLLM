@@ -1,6 +1,6 @@
 //! What the engine gets from the user's settings (`src/options/`).
 
-use anvillm_engine_strata::{Config, RunOn};
+use anvillm_engine_strata::{Config, RunOn, ECO};
 
 use crate::options::Options;
 
@@ -12,7 +12,7 @@ impl Settings {
         let options = Options::read()?;
         match options.get("model") {
             Some(_) => Ok(Self(options)),
-            None => Err("No model is chosen yet. Auto tune at the lower left finds one for this computer and sets it up. Or choose a GGUF file yourself in Settings (Ctrl+,)".into()),
+            None => Err("No model is chosen yet. Auto tune at the bottom left finds one for this computer and sets it up. Or choose a GGUF file yourself in Settings (Ctrl+,)".into()),
         }
     }
 
@@ -44,6 +44,7 @@ fn for_loading(options: &Options, config: &mut Config) {
         None => None,
     };
     set(&mut config.model, options.path("model"));
+    config.ple = options.path("ple");
     config.mmproj = options.path("mmproj");
     config.run_on = match options.text("run-on") {
         Some("card") => RunOn::Card,
@@ -73,6 +74,7 @@ pub fn for_answers(options: &Options, config: &mut Config) {
     config.repeat_penalty = options.part("repeat-penalty").unwrap_or(normal.repeat_penalty);
     config.repeat_last_n = options.whole("repeat-last-n").map_or(normal.repeat_last_n, |count| count as i32);
     config.max_tokens = options.whole("predict").map_or(normal.max_tokens, |most| most.max(0) as usize);
+    config.rest = if options.text("power") == Some("eco") { ECO } else { normal.rest };
 }
 
 /// Whether these are the settings of the model that `config` was loaded with.
@@ -114,7 +116,7 @@ mod tests {
     #[test]
     fn every_setting_reaches_the_engine() {
         let other = |name| match name {
-            "model" | "mmproj" => "other.gguf",
+            "model" | "ple" | "mmproj" => "other.gguf",
             "mmproj-offload" | "preheat" => "false",
             "copy-guesses" => "false",
             "cache-type-k" | "cache-type-v" => "f16",
@@ -122,6 +124,7 @@ mod tests {
             "lazy-mode" | "flash-attn" => "off",
             "spec-type" => "none",
             "run-on" => "processor",
+            "power" => "eco",
             "image-max-tokens" | "ctx-size" | "predict" => "5000",
             "temp" | "top-p" | "spec-draft-p-min" => "0.5",
             "repeat-penalty" => "1.5",
@@ -143,13 +146,14 @@ mod tests {
         options.set("predict", json!(10));
         options.set("temp", json!(0.2));
         options.set("top-k", json!(7));
+        options.set("power", json!("eco"));
         let mut config = Config::default();
         for_answers(&options, &mut config);
-        assert_eq!((config.max_tokens, config.temperature, config.top_k), (10, 0.2, 7));
+        assert_eq!((config.max_tokens, config.temperature, config.top_k, config.rest), (10, 0.2, 7, ECO));
         let mut options = Options::default();
         options.set("predict", json!(25));
         for_answers(&options, &mut config);
-        assert_eq!((config.max_tokens, config.temperature, config.top_k), (25, 0.6, 40));
+        assert_eq!((config.max_tokens, config.temperature, config.top_k, config.rest), (25, 0.6, 40, 0));
     }
 
     #[test]

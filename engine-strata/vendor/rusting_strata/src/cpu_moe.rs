@@ -4,6 +4,8 @@
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 pub(crate) mod mxfp4;
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+mod iq4xs_scales;
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "f16c", target_feature = "fma"))]
 mod iq_fast;
 
@@ -1137,20 +1139,7 @@ mod avx2 {
     unsafe fn iq4xs_scales_arr(b: &[u8]) -> [i16; 8] { unsafe {
         let sl = u32::from_le_bytes(b[4..8].try_into().unwrap());
         let sh = u16::from_le_bytes([b[2], b[3]]);
-        #[cfg(target_feature = "bmi2")]
-        let sc8 = {
-            let lo = _pdep_u64(sl as u64, 0x0F0F_0F0F_0F0F_0F0F);
-            let hi = _pdep_u64(sh as u64, 0x3030_3030_3030_3030);
-            _mm_cvtsi64_si128((lo | hi) as i64)
-        };
-        #[cfg(not(target_feature = "bmi2"))]
-        let sc8 = {
-            let mut tmp = [0u8; 8];
-            for ib in 0..8 {
-                tmp[ib] = (((sl >> (4 * ib)) & 0xF) | (((sh as u32 >> (2 * ib)) & 3) << 4)) as u8;
-            }
-            _mm_loadl_epi64(tmp.as_ptr() as *const __m128i)
-        };
+        let sc8 = _mm_cvtsi64_si128(super::iq4xs_scales::unpack(sl, sh) as i64);
         let sc16 = _mm_sub_epi16(_mm_cvtepu8_epi16(sc8), _mm_set1_epi16(32));
         let mut out = [0i16; 8];
         _mm_storeu_si128(out.as_mut_ptr() as *mut __m128i, sc16);

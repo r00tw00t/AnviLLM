@@ -16,10 +16,12 @@ use crate::finishing::{finish, End};
 use crate::pictures::{self, Source};
 use crate::transcript::Message;
 use crate::{status, tools, AppWindow};
+use history::History;
 use look::{Problem, Seen};
 
 mod browser;
 pub mod getting;
+mod history;
 mod look;
 #[cfg(test)]
 mod tests;
@@ -111,7 +113,7 @@ impl App {
         };
         let name = words::name(&page);
         let Some(browser) = browser else {
-            self.add_check(words::unknown(name, "its browser is missing, see Settings, Results"));
+            self.add_check(words::unknown(name, "the hidden browser is not installed, see Settings, Results"));
             return false;
         };
         let picture = rounds < MOST_ROUNDS && self.model.info().is_some_and(|info| info.pictures);
@@ -150,11 +152,12 @@ impl App {
         let seen = match self.page_check.running.as_ref()?.seen.try_recv() {
             Ok(seen) => seen,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(Problem::Other("the check broke off".to_owned())),
+            Err(TryRecvError::Disconnected) => Err(Problem::Other("the check failed".to_owned())),
         };
         let running = self.page_check.running.take()?;
-        let rounds = which::rounds(&self.chats[self.current].messages);
-        let mut check = words::judge(words::name(&running.page), &seen, rounds < MOST_ROUNDS);
+        let messages = &self.chats[self.current].messages;
+        let (rounds, history) = (which::rounds(messages), History::new(messages));
+        let mut check = words::judge(words::name(&running.page), &seen, rounds < MOST_ROUNDS, &history);
         let picture = seen.ok().and_then(|seen| seen.picture);
         let had_picture = picture.is_some();
         let picture = picture.and_then(|bytes| pictures::prepare(Source::Bytes(bytes)).ok());

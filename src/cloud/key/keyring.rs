@@ -8,7 +8,7 @@ use std::time::Duration;
 use zbus::blocking::{connection, Connection, Proxy};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
-use super::{Address, Key};
+use super::{Key, Owner};
 
 const SERVICE: &str = "org.freedesktop.secrets";
 const START: &str = "/org/freedesktop/secrets";
@@ -69,8 +69,8 @@ impl Keyring {
     }
 
     /// What it has for this address: those that can be read now, and the locked ones.
-    fn find(&self, address: &Address) -> Outcome<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> {
-        self.search(about(address))
+    fn find(&self, owner: &dyn Owner) -> Outcome<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> {
+        self.search(about(owner))
     }
 
     fn search(&self, about: HashMap<&'static str, String>) -> Outcome<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> {
@@ -78,12 +78,12 @@ impl Keyring {
     }
 
     /// Without asking the user anything.
-    pub fn has(&self, address: &Address) -> bool {
-        self.find(address).is_ok_and(|(open, locked)| !open.is_empty() || !locked.is_empty())
+    pub fn has(&self, owner: &dyn Owner) -> bool {
+        self.find(owner).is_ok_and(|(open, locked)| !open.is_empty() || !locked.is_empty())
     }
 
-    pub fn load(&self, address: &Address) -> Outcome<Option<Key>> {
-        let (mut open, locked) = self.find(address)?;
+    pub fn load(&self, owner: &dyn Owner) -> Outcome<Option<Key>> {
+        let (mut open, locked) = self.find(owner)?;
         if open.is_empty() && !locked.is_empty() {
             self.unlock(&locked)?;
             open = locked;
@@ -92,16 +92,16 @@ impl Keyring {
             return Ok(None);
         };
         let (_, _, bytes, _): Secret = self.at(item, "org.freedesktop.Secret.Item")?.call::<_, _, (Secret,)>("GetSecret", &(self.session()?,))?.0;
-        Ok(std::str::from_utf8(&bytes).ok().and_then(|text| Key::read(text).ok()))
+        Ok(std::str::from_utf8(&bytes).ok().and_then(|text| owner.read(text).ok()))
     }
 
-    pub fn save(&self, address: &Address, key: &Key) -> Outcome<()> {
+    pub fn save(&self, owner: &dyn Owner, key: &Key) -> Outcome<()> {
         let place = self.usual_place()?;
         self.unlock(std::slice::from_ref(&place))?;
-        let label = format!("AnviLLM: {}", address.host);
+        let label = format!("AnviLLM: {}", owner.title());
         let properties = HashMap::from([
             ("org.freedesktop.Secret.Item.Label", Value::from(label)),
-            ("org.freedesktop.Secret.Item.Attributes", Value::from(about(address))),
+            ("org.freedesktop.Secret.Item.Attributes", Value::from(about(owner))),
         ]);
         let secret: Secret = (self.session()?, Vec::new(), key.0.clone().into_bytes(), "text/plain".to_owned());
         let place = self.at(&place, "org.freedesktop.Secret.Collection")?;
@@ -110,8 +110,8 @@ impl Keyring {
         self.ask_user(&prompt).map(drop)
     }
 
-    pub fn forget(&self, address: &Address) -> Outcome<()> {
-        self.delete(self.find(address)?)
+    pub fn forget(&self, owner: &dyn Owner) -> Outcome<()> {
+        self.delete(self.find(owner)?)
     }
 
     pub fn forget_all(&self) -> Outcome<()> {
@@ -173,13 +173,14 @@ fn ours() -> (&'static str, String) {
 }
 
 /// How the key is found again.
-fn about(address: &Address) -> HashMap<&'static str, String> {
-    HashMap::from([ours(), ("address", address.origin())])
+fn about(owner: &dyn Owner) -> HashMap<&'static str, String> {
+    HashMap::from([ours(), ("address", owner.place())])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud::address::Address;
 
     /// Needs a keyring, best one of its own: `dbus-run-session -- sh -c 'echo -n x | gnome-keyring-daemon --unlock; cargo test ...'`
     #[test]

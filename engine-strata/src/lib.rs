@@ -20,6 +20,7 @@ mod pictures;
 mod power;
 mod prompt;
 mod read;
+mod rest;
 mod room;
 mod runner;
 #[cfg(test)]
@@ -31,7 +32,10 @@ mod small_model;
 mod start_file;
 #[cfg(test)]
 mod table_beside;
+pub mod table_file;
 pub mod think_limit;
+mod threads;
+mod tries;
 pub mod untrusted;
 mod write;
 
@@ -47,6 +51,7 @@ pub use rusting_strata::tokenizer::Tokenizer;
 pub use pictures::{PictureId, Pictures};
 pub use prompt::{start_text, Exact, Prompt, Role, Scribe, Turn};
 pub use read::{read, Read};
+pub use rest::{set_rest, ECO};
 pub use room::is_full;
 pub use sampler::sampler;
 pub use start_file::{read_and_save, restore};

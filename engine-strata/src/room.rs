@@ -4,11 +4,9 @@
 //! (`measured.rs`), minus the safety margin `SAFETY` (the same 64 MiB RustingStrata keeps on Windows).
 //! On the laptop it was measured on that gives 2376 MiB, not above the 2394 MiB that were safe
 //!. For another model or other settings, or when the free memory can't be found
-//! out, RustingStrata decides. `expert-room-mib` sets a room by hand, and always counts.
+//! out, RustingStrata decides. `expert-room-mib` sets a room by hand, and always counts. `tries.rs` goes
+//! through the sizes when the card is too full.
 
-use anyhow::Result;
-
-const NAME: &str = "STRATA_EXPERT_MB";
 const STEP: usize = 256;
 /// Kept free above the measured rest, the Windows slack RustingStrata also keeps.
 const SAFETY: usize = 64;
@@ -24,7 +22,7 @@ fn automatic(free_mib: usize, rest: usize) -> Option<usize> {
 
 /// The sizes to try, best first: the `fixed` one, else automatic; then 256 MiB less twice, and
 /// `None`: RustingStrata decides.
-fn sizes(fixed: Option<usize>, rest: Option<usize>, free_mib: Option<usize>) -> Vec<Option<usize>> {
+pub fn sizes(fixed: Option<usize>, rest: Option<usize>, free_mib: Option<usize>) -> Vec<Option<usize>> {
     let first = fixed.or_else(|| automatic(free_mib?, rest?));
     let Some(first) = first.filter(|&size| size >= LEAST) else {
         return vec![None];
@@ -36,41 +34,6 @@ fn sizes(fixed: Option<usize>, rest: Option<usize>, free_mib: Option<usize>) -> 
         .collect();
     sizes.push(None);
     sizes
-}
-
-/// What `load_with_room` asked for and how it ended, for the debug line.
-pub struct Room {
-    pub first: Option<usize>,
-    pub used: Option<usize>,
-    pub tries: usize,
-}
-
-/// Calls `load` with less for the experts each time the card is too full. Its argument says
-/// whether RustingStrata watches over the free memory itself. `fixed` is the user's own room, `rest`
-/// what the model needs besides the experts, if that was measured.
-pub fn load_with_room<T>(
-    fixed: Option<usize>,
-    rest: Option<usize>,
-    free_mib: Option<usize>,
-    mut load: impl FnMut(bool) -> Result<T>,
-) -> Result<(T, Room)> {
-    let sizes = sizes(fixed, rest, free_mib);
-    let first = sizes.first().copied().flatten();
-    let last = sizes.len() - 1;
-    for (at, size) in sizes.into_iter().enumerate() {
-        match size {
-            Some(size) => std::env::set_var(NAME, size.to_string()),
-            None => std::env::remove_var(NAME),
-        }
-        match load(size.is_none()) {
-            Err(problem) if at < last && is_full(&problem) => {}
-            result => {
-                let value = result?;
-                return Ok((value, Room { first, used: size, tries: at + 1 }));
-            }
-        }
-    }
-    unreachable!("the last size returns")
 }
 
 /// The words of the driver and of RustingStrata's own check, as in `vram_short` of its `main.rs`.
@@ -119,27 +82,5 @@ mod tests {
             assert_eq!(sizes(Some(2650), rest, free), [Some(2650), Some(2394), Some(2138), None]);
             assert_eq!(sizes(Some(512), rest, free), [Some(512), None]);
         }
-    }
-
-    #[test]
-    fn takes_less_when_the_card_is_full() {
-        let mut tried = Vec::new();
-        let (result, room) = load_with_room(None, Some(REST), Some(5966), |auto| -> Result<()> {
-            tried.push((std::env::var(NAME).ok(), auto));
-            anyhow::ensure!(auto, "CUDA_ERROR_OUT_OF_MEMORY");
-            Ok(())
-        })
-        .unwrap();
-        let () = result;
-        let size = |size: &str| (Some(size.to_owned()), false);
-        assert_eq!(tried, [size("2376"), size("2120"), size("1864"), (None, true)]);
-        assert_eq!((room.first, room.used, room.tries), (Some(2376), None, 4));
-
-        let mut times = 0;
-        let other = load_with_room(None, Some(REST), Some(5966), |_| -> Result<()> { times += 1; anyhow::bail!("the file is broken") });
-        assert!(other.is_err() && times == 1);
-
-        let (_, room) = load_with_room(None, Some(REST), Some(5966), |_| Ok(())).unwrap();
-        assert_eq!((room.first, room.used, room.tries), (Some(2376), Some(2376), 1));
     }
 }

@@ -149,6 +149,7 @@ impl App {
             room_early: Some(self.room_early),
             check_pages: self.page_check.on,
             tool_limit: Some(self.tool_limit.name()),
+            skills: self.skills.saved.clone(),
             forge: Some(self.forge.on),
             brain_paths: Some(self.brain.has_paths()),
             text_size: Some(self.text_size.name().to_owned()),
@@ -182,11 +183,12 @@ impl App {
         if self.chats.is_empty() {
             self.chats.push(Chat::new(None));
         }
-        if let Some(storage) = &self.storage {
-            let result = storage.delete_chat(&chat.id);
-            self.note_problem(result);
-        }
+        let deleted = self.storage.as_ref().map_or(Ok(()), |storage| storage.delete_chat(&chat.id));
         self.save_list();
+        // Said last, because a list that was saved takes older words away.
+        if let Err(error) = deleted {
+            self.save_problem = Some(format!("A chat was not deleted and comes back at the next start: {error}"));
+        }
     }
 
     fn line(&self, chat: &Chat) -> ChatLine {

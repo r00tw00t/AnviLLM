@@ -15,8 +15,12 @@ pub struct Heard {
     pub no_3d: bool,
     /// The page wanted a lasting line to the internet, which `guard.rs` doesn't see.
     pub wanted_line: bool,
+    /// Files of the project that are too large to be handed over. The user's own browser shows them.
+    pub too_large: Vec<String>,
     /// Where the script was when it was held.
     pub held_at: Option<String>,
+    /// For `nan.rs`: which error is about it, and the browser's name for it.
+    pub shapes: Vec<(usize, String)>,
 }
 
 impl Heard {
@@ -29,9 +33,7 @@ impl Heard {
             "Page.loadEventFired" => self.loaded = true,
             "Runtime.exceptionThrown" => self.exception(&about["exceptionDetails"]),
             "Runtime.consoleAPICalled" if about["type"] == "error" || about["type"] == "assert" => {
-                let words = about["args"].as_array().into_iter().flatten();
-                let words = words.filter_map(|word| word["value"].as_str().or(word["description"].as_str()));
-                self.add(&words.map(|word| word.lines().next().unwrap_or_default()).collect::<Vec<_>>().join(" "));
+                self.said(about);
             }
             "Log.entryAdded" if about["entry"]["level"] == "error" => {
                 let entry = &about["entry"];
@@ -54,9 +56,38 @@ impl Heard {
         }
     }
 
+    /// An error that the page or its library has written to the console.
+    fn said(&mut self, about: &Value) {
+        let all = || about["args"].as_array().into_iter().flatten();
+        // three.js is packed, and there the name of a kind of object is a single letter.
+        let says_nothing = |thing: &Value| thing["type"] == "object" && word(&thing["description"]).len() <= 2;
+        let words = all().filter(|thing| !says_nothing(thing));
+        let words = words.filter_map(|word| word["value"].as_str().or(word["description"].as_str()));
+        let text = words.map(|word| word.lines().next().unwrap_or_default()).collect::<Vec<_>>().join(" ");
+        let frames = about["stackTrace"]["callFrames"].as_array().into_iter().flatten();
+        let own = |frame: &&Value| !self.page_folder.is_empty() && word(&frame["url"]).starts_with(&self.page_folder);
+        let place = frames.into_iter().find(own).and_then(|frame| {
+            let file = word(&frame["url"]).rsplit('/').next()?;
+            Some(format!(" ({file}, line {})", frame["lineNumber"].as_u64()? + 1))
+        });
+        let before = self.errors.len();
+        self.add(&format!("{text}{}", place.unwrap_or_default()));
+        let shape = all().find_map(|thing| thing["objectId"].as_str());
+        if let (Some(shape), true) = (shape, text.contains("NaN") && self.errors.len() > before) {
+            self.shapes.push((before, shape.to_owned()));
+        }
+    }
+
     /// A file of the project that the page wants and that isn't there.
     pub fn missing(&mut self, address: &str) {
         self.add(&format!("{address} could not be loaded: there is no such file"));
+    }
+
+    pub fn too_large(&mut self, address: &str) {
+        let name = address.replace(&self.page_folder, "");
+        if !self.too_large.contains(&name) {
+            self.too_large.push(name);
+        }
     }
 
     /// Pages that are opened from the disk can't have script modules in files of their own.

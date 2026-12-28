@@ -1,7 +1,7 @@
 //! Asks the browser and hears what it says meanwhile. Messages are JSON with a zero after each.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use super::files;
 use super::guard::{Answer, Guard};
 use super::heard::Heard;
 use super::pipe::Ends;
+use super::sender::Sender;
 use crate::base64;
 
 /// How often it looks whether the user has pressed stop.
@@ -26,7 +27,7 @@ pub enum Problem {
 }
 
 pub struct Session<'a> {
-    ends: Box<dyn Write + 'a>,
+    sender: Sender,
     news: Receiver<Value>,
     answers: HashMap<u64, Value>,
     asked: u64,
@@ -56,7 +57,7 @@ impl<'a> Session<'a> {
             }
         });
         let heard = Heard::new(guard.page_folder());
-        Self { ends: Box::new(ends.to_browser), news, answers: HashMap::new(), asked: 0, last: String::new(), stop, holding: false, guard, heard }
+        Self { sender: Sender::new(ends.to_browser), news, answers: HashMap::new(), asked: 0, last: String::new(), stop, holding: false, guard, heard }
     }
 
     /// Says something without waiting for the answer. `tab` is empty for the browser itself.
@@ -69,8 +70,7 @@ impl<'a> Session<'a> {
         }
         let mut bytes = message.to_string().into_bytes();
         bytes.push(0);
-        let sent = self.ends.write_all(&bytes).and_then(|()| self.ends.flush());
-        sent.map_err(|_| gone())?;
+        self.sender.send(bytes, method, self.stop)?;
         Ok(self.asked)
     }
 
@@ -159,8 +159,12 @@ impl<'a> Session<'a> {
                 self.refuse(tab, id)
             }
             Answer::File(file) => match files::read(&file) {
-                Some(bytes) => self.give(tab, id, files::kind(&file), &bytes, false),
-                None => self.refuse(tab, id),
+                files::File::Here(bytes) => self.give(tab, id, files::kind(&file), &bytes, false),
+                files::File::TooLarge => {
+                    self.heard.too_large(address);
+                    self.refuse(tab, id)
+                }
+                files::File::Unreadable => self.refuse(tab, id),
             },
         }
     }
@@ -214,6 +218,6 @@ impl<'a> Session<'a> {
     }
 }
 
-fn gone() -> Problem {
-    Problem::Other("the browser has ended".to_owned())
+pub fn gone() -> Problem {
+    Problem::Other("the browser closed unexpectedly".to_owned())
 }

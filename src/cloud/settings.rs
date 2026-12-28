@@ -32,7 +32,7 @@ pub fn connect(ui: &AppWindow, app: &Shared, timers: &Rc<Timers>) {
 
 pub fn open(ui: &AppWindow, app: &Shared, at: Option<usize>) {
     if app.borrow().busy {
-        menus::say(ui, app, "Wait for the answer or stop it, then change the model");
+        menus::say(ui, app, "Wait for the answer or stop it before you change the model");
         return;
     }
     let service = {
@@ -109,7 +109,7 @@ fn save(ui: &AppWindow, app: &Shared, timers: &Rc<Timers>) {
         let typed = !ui.global::<CloudSettings>().get_key().trim().is_empty();
         match typed {
             true => key_for(ui, &address)?.map_or(Ok(()), |key| key::save(&address, &key)),
-            false if !address.is_here() && !key::has(&address) => Err("Type your key first".to_owned()),
+            false if !address.is_here() && !key::has(&address) => Err("Enter your API key first".to_owned()),
             false => Ok(()),
         }
     });
@@ -180,6 +180,6 @@ pub fn delete(ui: &AppWindow, app: &Shared, timers: &Rc<Timers>, at: usize) {
             key::forget(&address);
         }
     }
-    menus::say(ui, app, &format!("{} is deleted", service.name));
+    menus::say(ui, app, &format!("{} was deleted", service.name));
     settings::refresh(ui, app);
 }

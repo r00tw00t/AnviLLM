@@ -21,6 +21,13 @@ use place::Places;
 const ASK: &str = "--uninstall";
 const DELETE: &str = "--delete-saved";
 
+/// Where the user finds the keys when they could not be deleted.
+const KEYS: &str = if cfg!(windows) {
+    "The saved API keys: in Windows Credential Manager, under Windows Credentials, all that start with AnviLLM/"
+} else {
+    "The saved API keys: in your desktop's keyring, all that start with AnviLLM"
+};
+
 /// The boxes on the page, by the words that the installer uses for them.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -58,7 +65,7 @@ pub fn done_if_asked() -> bool {
 fn ask(places: &Places, words: &[String]) -> Result<(), String> {
     let code = words.first().filter(|code| is_code(code)).ok_or("Uninstall AnviLLM in Windows, under Settings, Apps, Installed apps.")?;
     if only_one::hold(&places.saved).is_none() {
-        return Err("AnviLLM is still open. Close it first, then start Uninstall AnviLLM again.".to_owned());
+        return Err("AnviLLM is still open. Close it, then start Uninstall AnviLLM again.".to_owned());
     }
     // Looking has made the folder if it wasn't there.
     place::remove_if_empty(&places.saved);
@@ -88,22 +95,24 @@ fn is_code(word: &str) -> bool {
 
 /// The keys are not in a folder but in Windows' own store, which no test may touch.
 fn delete_saved(places: &Places, words: &[String]) -> Result<(), String> {
-    let deleted = delete(places, words);
-    if words.iter().any(|word| Kind::named(word) == Some(Kind::Settings)) {
-        cloud::forget_all_keys();
-    }
-    deleted
+    delete(places, words, cloud::forget_all_keys)
 }
 
-/// Deletes the kinds that got a tick, and nothing without one.
-fn delete(places: &Places, words: &[String]) -> Result<(), String> {
+/// Deletes the kinds that got a tick, and nothing without one. The keys go with the settings.
+fn delete(places: &Places, words: &[String], forget_keys: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let kinds: Vec<Kind> = words.iter().filter_map(|word| Kind::named(word)).collect();
     if kinds.is_empty() {
         return Ok(());
     }
     let Some(held) = only_one::hold(&places.saved) else {
-        return Err("AnviLLM is still open, so your chats, settings and models were not deleted.".to_owned());
+        return Err("AnviLLM is still open, so nothing was deleted: your chats, settings, saved API keys and models are still there.".to_owned());
     };
+    if !held.for_sure() {
+        return Err(format!(
+            "Nothing was deleted, because AnviLLM could not find out whether it is still open: {} can't be used.",
+            places.saved.join("window.lock").display()
+        ));
+    }
     let mut left = Vec::new();
     if kinds.contains(&Kind::Models) {
         left.extend(models::delete(places));
@@ -113,6 +122,7 @@ fn delete(places: &Places, words: &[String]) -> Result<(), String> {
     }
     if kinds.contains(&Kind::Settings) {
         left.extend(settings::delete(places));
+        left.extend(forget_keys().err().map(|error| format!("{KEYS} ({error})")));
     }
     drop(held);
     place::tidy_up(places);

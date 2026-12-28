@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::catalog::WRITE_FILE;
-use super::parse::{CLOSE, FUNCTION, FUNCTION_END, OPEN};
+use super::parse::{without_frame, CLOSE, FUNCTION, FUNCTION_END, OPEN};
 use super::{Activity, Call, State, ToolRunner};
 
 const CONTENT: &str = "<parameter=content>";
@@ -20,7 +20,7 @@ pub fn refuse(source: &mut String, open: &str, folder: &Path, runner: &mut dyn T
     while let Some((_, rest)) = head.split_once("<parameter=") {
         let (name, rest) = rest.split_once('>')?;
         let (value, rest) = rest.split_once("</parameter>")?;
-        arguments.push((name.to_owned(), value.trim().to_owned()));
+        arguments.push((name.to_owned(), without_frame(value).to_owned()));
         head = rest;
     }
     let reason = runner.refuses(&Call::known(WRITE_FILE, arguments.clone())?, folder)?;
@@ -57,7 +57,9 @@ mod tests {
         fn poll(&mut self) -> Option<Outcome> {
             None
         }
-        fn cancel(&mut self) {}
+        fn cancel(&mut self) -> Option<Outcome> {
+            None
+        }
         fn refuses(&mut self, call: &Call, _: &Path) -> Option<String> {
             self.0 += 1;
             assert_eq!(call.get("path"), Some("a.html"));
@@ -86,6 +88,29 @@ mod tests {
             assert_eq!(refused.label(), "Could not write a.html");
             assert!(parse(&source, true).open.is_none());
         }
+    }
+
+    #[test]
+    fn a_name_is_asked_about_as_it_is() {
+        struct Names;
+        impl ToolRunner for Names {
+            fn preview(&mut self, _: &Call, _: &Path) -> Result<Vec<Line>, String> {
+                Ok(Vec::new())
+            }
+            fn start(&mut self, _: &Call, _: &Path) {}
+            fn poll(&mut self) -> Option<Outcome> {
+                None
+            }
+            fn cancel(&mut self) -> Option<Outcome> {
+                None
+            }
+            fn refuses(&mut self, call: &Call, _: &Path) -> Option<String> {
+                call.get("path").map(str::to_owned)
+            }
+        }
+        let mut source = "<tool_call>\n<function=write_file>\n<parameter=path>\n a.html\n</parameter>\n<parameter=content>\nx".to_owned();
+        let open = parse(&source, false).open.unwrap();
+        assert_eq!(refuse(&mut source, &open, Path::new("p"), &mut Names).unwrap().result, " a.html");
     }
 
     #[test]

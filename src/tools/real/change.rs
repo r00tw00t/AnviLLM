@@ -6,6 +6,7 @@ use std::path::Path;
 use super::edit::{edit, Edited};
 use super::place::{self, Place};
 use super::text::{self, Text};
+use crate::documents::Kind;
 use crate::tools::catalog::WRITE_FILE;
 use crate::tools::Call;
 
@@ -54,6 +55,10 @@ pub const THERE_ALREADY: &str =
 pub fn plan(call: &Call, folder: &Path, content: Option<(&str, &str)>) -> Result<Change, String> {
     let path = call.get("path").unwrap_or_default();
     let place = place::find_to_change(folder, path)?;
+    // Text under such a name would be a broken file.
+    if !place.exists && matches!(Kind::of(&place.path), Some(Kind::Pdf | Kind::Word)) {
+        return Err(format!("{path} can't be written: these tools only write text files. Offer the user .html or .md instead."));
+    }
     let old = place.exists.then(|| text::load(&place.path, &place.name)).transpose()?;
     if place.exists && place.path.metadata().is_ok_and(|info| info.permissions().readonly()) {
         return Err(format!("{path} is read-only. Ask the user."));

@@ -8,6 +8,7 @@ use rusting_strata::ops::Sampler;
 use rusting_strata::tokenizer::Tokenizer;
 
 use crate::families::Family;
+use crate::rest::Rests;
 use crate::runner::Runner;
 use crate::think_limit::{
     think_budget_action_with_cap, think_cap_threshold, update_think_state, ThinkBudgetAction,
@@ -69,12 +70,16 @@ impl Writer<'_, '_> {
         let (mut in_think, mut thinking_seen) = (thinking, thinking);
         let (mut nudged, mut capped) = (false, false);
         let mut next = if most > 0 { self.sampler.pick(logits)? as u32 } else { return Ok(Written::default()) };
+        let mut rests = Rests::begin();
         'steps: while !ends.contains(&next) {
             // The first token goes out before the step that feeds it.
             if out.is_empty() {
                 out.push(next);
                 update_think_state(&out, &open, &close, &mut in_think, &mut thinking_seen);
                 self.show(&out, &mut shown, piece)?;
+            }
+            if !fed.is_empty() && out.len() < most {
+                rests.rest(stopped);
             }
             if stopped() {
                 break;

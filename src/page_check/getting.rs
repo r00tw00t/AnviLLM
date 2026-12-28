@@ -112,24 +112,24 @@ impl App {
 }
 
 fn line(fits: bool, now: Option<Now>, kept: &Kept, bytes: u64) -> Line {
-    const WHAT: &str = "A small Chromium that only opens the model's pages. Windows keeps it from the internet and from your files.";
+    const WHAT: &str = "A small Chromium that only opens the model's pages. Windows blocks its access to the internet and your files.";
     let size = bytes / 1_000_000;
     if !fits {
-        return Line { about: "This works only on Windows so far.".to_owned(), ..Line::default() };
+        return Line { about: "Only available on Windows so far.".to_owned(), ..Line::default() };
     }
     if let Some(now) = now {
         let about = match now.doing {
-            Doing::Loading => format!("Loading, {} % of {size} MB", now.percent),
-            Doing::Checking => "Checking that it is the right file".to_owned(),
+            Doing::Loading => format!("Downloading, {}% of {size} MB", now.percent),
+            Doing::Checking => "Verifying the download".to_owned(),
             Doing::Unpacking => "Unpacking".to_owned(),
         };
         return Line { about, button: "Stop".to_owned(), can_remove: false };
     }
     let (about, button) = match kept {
-        Kept::Nothing => (format!("{WHAT} The check needs it. It is loaded once, from Google's server for Chromium, {size} MB."), format!("Download {size} MB")),
-        Kept::Part(have) => (format!("{} of {size} MB are here.", have / 1_000_000), "Go on".to_owned()),
-        Kept::Older(_) => (format!("{WHAT} There is a newer version, {size} MB."), "Update".to_owned()),
-        Kept::Ready(_) => (format!("{WHAT} It is ready."), String::new()),
+        Kept::Nothing => (format!("{WHAT} The check needs it. It is downloaded once from Google's Chromium server, {size} MB."), format!("Download {size} MB")),
+        Kept::Part(have) => (format!("{} of {size} MB downloaded.", have / 1_000_000), "Resume".to_owned()),
+        Kept::Older(_) => (format!("{WHAT} A newer version is available, {size} MB."), "Update".to_owned()),
+        Kept::Ready(_) => (format!("{WHAT} It is installed."), String::new()),
     };
     Line { about, button, can_remove: *kept != Kept::Nothing }
 }
@@ -144,9 +144,9 @@ mod tests {
         let line = |now, kept| line(true, now, &kept, 130_120_919);
         let nothing = line(None, Kept::Nothing);
         assert!(nothing.button == "Download 130 MB" && !nothing.can_remove && nothing.about.contains("needs it"));
-        assert_eq!(line(now(Doing::Loading), Kept::Part(9)).about, "Loading, 41 % of 130 MB");
+        assert_eq!(line(now(Doing::Loading), Kept::Part(9)).about, "Downloading, 41% of 130 MB");
         assert_eq!(line(now(Doing::Loading), Kept::Part(9)).button, "Stop");
-        assert_eq!(line(None, Kept::Part(60_000_000)).button, "Go on");
+        assert_eq!(line(None, Kept::Part(60_000_000)).button, "Resume");
         assert_eq!(line(None, Kept::Older(PathBuf::new())).button, "Update");
         let ready = line(None, Kept::Ready(PathBuf::new()));
         assert!(ready.button.is_empty() && ready.can_remove);

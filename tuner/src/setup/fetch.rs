@@ -48,7 +48,7 @@ pub fn missing(list: &List, model: &Model, folder: &Path) -> u64 {
 pub fn has_room(needed: u64, folder: &Path) -> Result<(), String> {
     match disk::free(folder) {
         Some(free) if needed > 0 && free < needed + LEFT_FREE => Err(format!(
-            "There is too little room: {} GB are free there, and {} GB are needed. Free some space or choose a folder on another drive.",
+            "Not enough disk space: {} GB free, {} GB needed. Free up some space or choose a folder on another drive.",
             free / 1_000_000_000,
             (needed + LEFT_FREE).div_ceil(1_000_000_000),
         )),
@@ -56,45 +56,66 @@ pub fn has_room(needed: u64, folder: &Path) -> Result<(), String> {
     }
 }
 
-pub fn model(list: &List, model: &Model, folder: &Path, tell: Tell) -> Result<(), Ended> {
-    std::fs::create_dir_all(folder).map_err(|error| Ended::Problem(format!("{} can't be made: {error}", folder.display())))?;
+/// `notes` is for uninstalling.
+pub fn model(list: &List, model: &Model, folder: &Path, notes: Option<&Path>, tell: Tell) -> Result<(), Ended> {
+    std::fs::create_dir_all(folder).map_err(|error| Ended::Problem(format!("{} can't be created: {error}", folder.display())))?;
     has_room(missing(list, model, folder), folder).map_err(Ended::Problem)?;
     let mut before = 0;
     for file in model.files() {
-        one(list, file, folder, &mut |doing, done| tell(doing, before + done))?;
+        one(list, file, folder, notes, &mut |doing, done| tell(doing, before + done))?;
         before += file.bytes;
     }
     Ok(())
 }
 
-fn one(list: &List, file: &File, folder: &Path, tell: Tell) -> Result<(), Ended> {
+fn one(list: &List, file: &File, folder: &Path, notes: Option<&Path>, tell: Tell) -> Result<(), Ended> {
     let (place, part) = (folder.join(&file.save_as), part_of(list, file, folder));
     if length(&place).is_some() {
         if check(&place, file, tell)? {
             return Ok(());
         }
-        // Perhaps it is the user's own, so it stays.
-        return Err(Ended::Problem(format!("Another file with this name is there already: {}. Move it away or choose another folder.", place.display())));
+        return Err(taken(&place));
     }
-    note(&place, file.bytes);
+    note(notes, &place, file.bytes, false);
     pieces::load(&list.address(file), &part, file.bytes, list.piece, tell)?;
     if !check(&part, file, tell)? {
         let gone = pieces::forget(&part).and_then(|()| std::fs::remove_file(&part));
         return Err(Ended::Problem(match gone {
-            Ok(()) => "A file arrived damaged and was thrown away. Press Download to load it once more.".to_owned(),
-            Err(error) => format!("A file arrived damaged. Delete {} and try again ({error}).", part.display()),
+            Ok(()) => "A downloaded file was damaged and has been deleted. Press Download to try again.".to_owned(),
+            Err(error) => format!("A downloaded file is damaged. Delete {} and try again ({error}).", part.display()),
         }));
     }
-    std::fs::rename(&part, &place).map_err(|error| Ended::Problem(format!("{} can't be written: {error}", place.display())))?;
+    give_name(&part, &place)?;
+    note(notes, &place, file.bytes, true);
     // Only notes, which nobody needs any more.
     let _ = pieces::forget(&part);
     Ok(())
 }
 
+/// Perhaps it is the user's own, so it stays.
+fn taken(place: &Path) -> Ended {
+    Ended::Problem(format!("There is already another file with this name: {}. Move it or choose another folder.", place.display()))
+}
+
+/// The download took a while, and the user may have put a file there meanwhile. Renaming would write over it, so
+/// the name is taken first, which only works when nobody has it.
+fn give_name(part: &Path, place: &Path) -> Result<(), Ended> {
+    let cant = |error: std::io::Error| Ended::Problem(format!("{} can't be written: {error}", place.display()));
+    match std::fs::File::create_new(place) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(taken(place)),
+        made => drop(made.map_err(cant)?),
+    }
+    std::fs::rename(part, place).map_err(|error| {
+        // Still the empty one from above.
+        let _ = std::fs::remove_file(place);
+        cant(error)
+    })
+}
+
 /// For uninstalling. Without the note the file only stays then, so a problem here stops nothing.
-fn note(place: &Path, bytes: u64) {
-    if let Some(notes) = downloads::notes().filter(|_| !cfg!(test)) {
-        let _ = downloads::add(&notes, Download { file: place.to_owned(), bytes });
+fn note(notes: Option<&Path>, place: &Path, bytes: u64, arrived: bool) {
+    if let Some(notes) = notes {
+        let _ = downloads::add(notes, Download { file: place.to_owned(), bytes, arrived });
     }
 }
 
@@ -130,7 +151,7 @@ mod tests {
         assert_eq!(missing(&list, wanted, &folder), all);
 
         let mut stopped_at = 0;
-        let ended = model(&list, wanted, &folder, &mut |doing, done| {
+        let ended = model(&list, wanted, &folder, None, &mut |doing, done| {
             stopped_at = done;
             !(doing == Doing::Loading && done > all / 3)
         });
@@ -138,7 +159,7 @@ mod tests {
         assert!(missing(&list, wanted, &folder) <= all - all / 3, "what has arrived is kept");
 
         let (mut least, mut waited) = (u64::MAX, false);
-        let ended = model(&list, wanted, &folder, &mut |doing, done| {
+        let ended = model(&list, wanted, &folder, None, &mut |doing, done| {
             if doing == Doing::Loading {
                 least = least.min(done);
             }
@@ -163,14 +184,38 @@ mod tests {
         let (mut list, _) = made_up::serve(made_up::Speed::Full);
         list.models[0].model[0].sha256 = "0".repeat(64);
         let folder = folder("damaged");
-        let ended = model(&list, &list.models[0], &folder, &mut |_, _| true);
+        let ended = model(&list, &list.models[0], &folder, None, &mut |_, _| true);
         assert!(matches!(ended, Err(Ended::Problem(problem)) if problem.contains("damaged")));
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 
         let own = folder.join(&list.models[0].model[0].save_as);
         std::fs::write(&own, "the user's own").unwrap();
-        assert!(matches!(model(&list, &list.models[0], &folder, &mut |_, _| true), Err(Ended::Problem(_))));
+        assert!(matches!(model(&list, &list.models[0], &folder, None, &mut |_, _| true), Err(Ended::Problem(_))));
         assert_eq!(std::fs::read(&own).unwrap(), b"the user's own");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_came_meanwhile_stays_and_is_not_noted_as_ours() {
+        let (list, _) = made_up::serve(made_up::Speed::Full);
+        let wanted = list.models.iter().find(|model| model.model.len() == 1).unwrap();
+        let folder = folder("meanwhile");
+        let (own, notes) = (folder.join(&wanted.model[0].save_as), folder.with_extension("json"));
+        let ended = model(&list, wanted, &folder, Some(&notes), &mut |doing, _| {
+            if doing == Doing::Checking && !own.exists() {
+                std::fs::write(&own, "the user's own").unwrap();
+            }
+            true
+        });
+        assert!(matches!(ended, Err(Ended::Problem(problem)) if problem.contains("already another file")));
+        assert_eq!(std::fs::read(&own).unwrap(), b"the user's own");
+        assert!(!downloads::read(&notes)[0].arrived);
+
+        // Nothing is loaded twice, and now it is Auto tune's.
+        std::fs::remove_file(&own).unwrap();
+        assert!(model(&list, wanted, &folder, Some(&notes), &mut |_, _| true).is_ok());
+        assert!(downloads::read(&notes).iter().all(|download| download.arrived));
+        std::fs::remove_file(notes).unwrap();
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -179,7 +224,7 @@ mod tests {
         let (mut list, _) = made_up::serve(made_up::Speed::Full);
         list.models[0].model[0].path = "gone.gguf".into();
         let folder = folder("gone");
-        let ended = model(&list, &list.models[0], &folder, &mut |doing, _| doing != Doing::Waiting);
+        let ended = model(&list, &list.models[0], &folder, None, &mut |doing, _| doing != Doing::Waiting);
         assert!(matches!(ended, Err(Ended::Problem(problem)) if problem.contains("404")));
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -188,6 +233,6 @@ mod tests {
     fn looks_for_room_first() {
         let here = std::env::temp_dir();
         assert!(has_room(0, &here).is_ok(), "everything is there already");
-        assert!(has_room(1 << 60, &here.join("not/made/yet")).unwrap_err().contains("too little room"));
+        assert!(has_room(1 << 60, &here.join("not/made/yet")).unwrap_err().contains("Not enough disk space"));
     }
 }

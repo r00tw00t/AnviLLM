@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use crate::documents::Kind;
+
 /// Larger files are not something to read or change with these tools.
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -25,15 +27,24 @@ pub fn load(path: &Path, name: &str) -> Result<Text, String> {
     if info.len() > MOST_BYTES {
         return Err(format!("{name} has {} MB, which is too large.", info.len() / 1024 / 1024));
     }
+    if matches!(Kind::of(path), Some(Kind::Pdf | Kind::Word)) {
+        return Err(format!("{name} is a PDF or Word file. read_file can read it, but nothing here can change it."));
+    }
     let bytes = std::fs::read(path).map_err(|error| format!("{name}: {error}"))?;
     let text = String::from_utf8(bytes).ok().filter(|text| !text.contains('\0'));
     let text = text.ok_or_else(|| format!("{name} is not a text file."))?;
     let marked = text.starts_with('\u{feff}');
-    let text = text.trim_start_matches('\u{feff}');
+    // Only the first one is the mark. Another one is text, and comes back with it.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     // A file with both kinds keeps them, so that a change touches no other line.
     let windows = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
     let text = if windows { text.replace("\r\n", "\n") } else { text.to_owned() };
     Ok(Text { text, windows, marked })
+}
+
+/// Only the text, for something that is never written.
+pub fn read(path: &Path, name: &str) -> Result<String, String> {
+    load(path, name).map(|file| file.text)
 }
 
 /// `text` the way the old file was written.

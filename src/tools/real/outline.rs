@@ -2,9 +2,11 @@
 //! heading. It looks at single lines only, which is right for nearly all code and never slow.
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use super::look::{shorten, MOST_LETTERS};
-use super::{place, text};
+use super::readable;
+use crate::documents::outline::parts;
 use crate::tools::Call;
 
 const MOST_ENTRIES: usize = 250;
@@ -21,9 +23,35 @@ const BEGIN: [&str; 19] = [
     "function*", "class", "interface", "namespace", "def", "func", "#define", "typedef", "record",
 ];
 
-pub fn outline(call: &Call, folder: &Path) -> Result<String, String> {
-    let place = place::existing(folder, call.get("path").unwrap_or_default())?;
-    let file = text::load(&place.path, &place.name)?;
+/// The pages of a PDF, or the headings of a Word file.
+fn of_document(text: &str, name: &str) -> Result<String, String> {
+    let total = text.lines().count();
+    let parts = parts(text);
+    if parts.is_empty() {
+        return Err(format!("{name} has no headings ({total} lines). Use search_file or read_file."));
+    }
+    let mut result = format!("{total} lines\n");
+    // The end of a long file counts as much as its start, so some of its parts are left out everywhere.
+    let step = parts.len().div_ceil(MOST_ENTRIES);
+    if step > 1 {
+        result.push_str(&format!("[Only one of {step} is shown, {} in all]\n", parts.len()));
+    }
+    for (line, part) in parts.iter().step_by(step) {
+        if result.len() > MOST_LETTERS {
+            result.push_str("[More follows. Use search_file or read_file with offset.]");
+            break;
+        }
+        result.push_str(&format!("{line:>4}  {}\n", shorten(part, LONGEST_LINE)));
+    }
+    Ok(result.trim_end().to_owned())
+}
+
+pub fn outline(call: &Call, folder: &Path, cancel: &AtomicBool) -> Result<String, String> {
+    let place = readable::find(folder, call.get("path").unwrap_or_default())?;
+    let file = readable::load(&place.path, &place.name, cancel)?;
+    if file.document {
+        return of_document(&file.text, &place.name);
+    }
     let ending = place.name.rsplit('.').next().unwrap_or_default().to_lowercase();
     let begins: fn(&str) -> bool = match ending.as_str() {
         "md" | "markdown" => |line| line.starts_with('#'),

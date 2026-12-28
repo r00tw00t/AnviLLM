@@ -6,6 +6,7 @@ use anyhow::{bail, Result};
 use rusting_strata::term;
 
 use crate::prompt::Prompt;
+use crate::rest::Rests;
 use crate::runner::{Between, Runner};
 
 pub struct Read {
@@ -35,11 +36,13 @@ pub(crate) fn run(
 ) -> Result<Option<Read>> {
     let _awake = crate::power::awake();
     let begin = Instant::now();
+    let mut rests = Rests::begin();
     // It is asked between two chunks only.
     let mut between = |read: Option<(usize, usize)>| {
         if let Some((known, done)) = read {
             progress(done, total.saturating_sub(known));
         }
+        rests.rest(stopped);
         if stopped() {
             bail!("stopped");
         }
@@ -58,5 +61,31 @@ pub(crate) fn run(
         }
         Err(_) if stopped() => Ok(None),
         Err(problem) => Err(problem),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two pieces of work of 60 ms, with a rest between them in Eco. The result is the same.
+    #[test]
+    fn eco_rests_between_two_chunks() {
+        let work = Duration::from_millis(60);
+        let read = || {
+            let read = run(2, &|| false, &|_, _| {}, |between| {
+                std::thread::sleep(work);
+                between(Some((0, 1)))?;
+                std::thread::sleep(work);
+                Ok((vec![1.0], 0))
+            });
+            read.unwrap().unwrap()
+        };
+        crate::set_rest(crate::ECO);
+        let eco = read();
+        crate::set_rest(0);
+        let standard = read();
+        assert!(eco.time >= work * 5 / 2, "{:?}", eco.time);
+        assert_eq!((eco.logits, eco.new), (standard.logits, standard.new));
     }
 }

@@ -68,9 +68,9 @@ fn turn_in(copies: Option<&Path>, undo: &mut Undo, folder: &Path) -> Result<(), 
     let name = undo.name.clone();
     let place = place::find_to_change(folder, &name)?;
     if place.root != undo.folder {
-        return Err(format!("This chat has another folder now, so {name} was left alone"));
+        return Err(format!("This chat uses a different folder now, so {name} was not changed"));
     }
-    let failed = |error: std::io::Error| format!("{name} was left alone: {error}");
+    let failed = |error: std::io::Error| format!("{name} was not changed: {error}");
     let now = place.exists.then(|| std::fs::read(&place.path)).transpose().map_err(failed)?;
     let (from, to, side) = match undo.undone {
         false => (Some(&undo.after), undo.before.as_ref(), Side::Before),
@@ -80,12 +80,12 @@ fn turn_in(copies: Option<&Path>, undo: &mut Undo, folder: &Path) -> Result<(), 
     // Someone has already done it by hand, or the window was closed in the middle.
     if is.as_ref() != to {
         if is.as_ref() != from {
-            return Err(format!("{name} was changed again after this, so it was left alone"));
+            return Err(format!("{name} was modified again after this, so it was not changed"));
         }
         if place.exists && place.path.metadata().is_ok_and(|info| info.permissions().readonly()) {
-            return Err(format!("{name} is read-only, so it was left alone"));
+            return Err(format!("{name} is read-only, so it was not changed"));
         }
-        let gone = || format!("{name} was left alone: its old copy is gone");
+        let gone = || format!("{name} was not changed: its saved copy is gone");
         let copies = copies.ok_or_else(gone)?;
         let other = to.map(|to| {
             let copy = copies::read(copies, &undo.copy, side).ok();

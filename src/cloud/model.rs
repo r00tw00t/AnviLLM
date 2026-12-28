@@ -87,7 +87,7 @@ impl CloudModel {
     fn ask(&self, job: &Job) -> Result<End, String> {
         let host = self.service.host();
         if self.key.is_none() && !self.service.place()?.is_here() {
-            return Err(format!("There is no key for {host}. {}", key::MISSING));
+            return Err(format!("There is no API key for {host}. {}", key::MISSING));
         }
         let body = body(&self.service, &job.request, self.simple.get())?;
         let letters = body.len();
@@ -123,7 +123,7 @@ impl CloudModel {
                 continue;
             }
             for event in lines.push(&bytes) {
-                let news = answer.read(&event).map_err(|said| self.without_key(&said))?;
+                let news = answer.read(&event).map_err(|said| problem::shown(&said, self.key.as_ref()))?;
                 for new in news {
                     match new {
                         Out::Coming { lines, letters } => job.coming(lines, letters),
@@ -146,16 +146,12 @@ impl CloudModel {
             return Ok(End::Refused { status, body, retry_after });
         }
         if !answer.ended && !job.stopped() {
-            return Err(format!("The answer from {host} broke off. Try again"));
+            return Err(format!("The answer from {host} was cut off. Try again"));
         }
         // Not every service counts.
         let (read, written) = answer.counts.unwrap_or((tokens(letters), tokens(written)));
         let writing = started.map_or(Duration::ZERO, |started: Instant| started.elapsed());
         Ok(End::Done(Usage { written, writing, context: read + written, read: None, cut: answer.cut, unseen: 0 }))
-    }
-
-    fn without_key(&self, text: &str) -> String {
-        self.key.as_ref().map_or(text.to_owned(), |key| key.take_out_of(text))
     }
 }
 

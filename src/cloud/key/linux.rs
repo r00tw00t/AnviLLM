@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use super::keyring::{Keyring, Trouble};
-use super::{name, Address, Key};
+use super::{name, Key, Owner};
 
 /// Only for this run of the program.
 static HERE: LazyLock<Mutex<HashMap<String, Key>>> = LazyLock::new(Mutex::default);
@@ -27,46 +27,47 @@ pub fn keeper() -> Option<&'static str> {
     keyring().map(|_| "the keyring")
 }
 
-pub fn save(address: &Address, key: &Key) -> Result<(), String> {
+pub fn save(owner: &dyn Owner, key: &Key) -> Result<(), String> {
     if let Some(keyring) = keyring() {
-        return match keyring.save(address, key) {
+        return match keyring.save(owner, key) {
             Ok(()) => {
-                here().remove(&name(address));
+                here().remove(&name(owner));
                 Ok(())
             }
             Err(trouble) => {
                 REFUSED.store(true, Ordering::Relaxed);
                 let why = if matches!(trouble, Trouble::Locked) { "is locked" } else { "did not save the key" };
-                Err(format!("The keyring {why}. Press Save again to keep the key only until AnviLLM closes"))
+                Err(format!("The keyring {why}. Press Save again to keep the API key only until AnviLLM closes"))
             }
         };
     }
-    here().insert(name(address), key.clone());
+    here().insert(name(owner), key.clone());
     Ok(())
 }
 
 /// May ask the user to unlock the keyring, and waits for that.
-pub fn load(address: &Address) -> Option<Key> {
-    let kept = here().get(&name(address)).cloned();
-    kept.or_else(|| Keyring::load(&keyring()?, address).ok()?)
+pub fn load(owner: &dyn Owner) -> Option<Key> {
+    let kept = here().get(&name(owner)).cloned();
+    kept.or_else(|| Keyring::load(&keyring()?, owner).ok()?)
 }
 
 /// Never asks the user anything.
-pub fn has(address: &Address) -> bool {
-    here().contains_key(&name(address)) || keyring().is_some_and(|keyring| keyring.has(address))
+pub fn has(owner: &dyn Owner) -> bool {
+    here().contains_key(&name(owner)) || keyring().is_some_and(|keyring| keyring.has(owner))
 }
 
-pub fn forget(address: &Address) {
-    here().remove(&name(address));
+pub fn forget(owner: &dyn Owner) {
+    here().remove(&name(owner));
     if let Some(keyring) = keyring() {
-        let _ = keyring.forget(address);
+        let _ = keyring.forget(owner);
     }
 }
 
-/// Every key that AnviLLM has saved, also of a service that is no longer in its list.
-pub fn forget_all() {
+/// Every key that AnviLLM has saved, also of a service that is no longer in its list. Says what went wrong.
+pub fn forget_all() -> Result<(), String> {
     here().clear();
-    if let Some(keyring) = keyring() {
-        let _ = keyring.forget_all();
-    }
+    keyring().map_or(Ok(()), |keyring| keyring.forget_all()).map_err(|trouble| match trouble {
+        Trouble::Locked => "the keyring is locked".to_owned(),
+        Trouble::Broken => "the keyring did not delete them".to_owned(),
+    })
 }

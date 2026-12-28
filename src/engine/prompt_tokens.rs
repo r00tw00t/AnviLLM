@@ -129,11 +129,16 @@ fn expected() -> Vec<(String, Vec<u32>)> {
         .collect()
 }
 
-/// What two tools said when the ids were written down.
-const OLD_WORDS: [(&str, &str); 2] = [
+/// What these tools said when the ids were written down.
+const OLD_WORDS: [(&str, &str); 4] = [
+    ("read_file", "Read a text file, or part of it."),
+    ("get_file_outline", "List the functions and types of a code file with their lines. Use it before reading a large file."),
     ("edit_file", "Replace one piece of a file. Copy old_string exactly from the file, with enough lines to be unique."),
     ("run_command", "Run a compiler or cargo in the project folder. No shell, no input."),
 ];
+
+/// What the rules say since then.
+const NEW_RULE: &str = " Write stories, letters and the like right in your answer, without tools, unless the user wants a file.";
 
 /// The tools that the old engine had when the ids were written down.
 fn old_tools() -> String {
@@ -148,7 +153,9 @@ fn old_tools() -> String {
 }
 
 fn tokens(tokenizer: &Tokenizer, scribe: &Scribe, effort: ThinkEffort, turns: &[Turn]) -> Vec<u32> {
-    let text = start_text(&Qwen4, SYSTEM, &old_tools(), effort).unwrap();
+    let rules = SYSTEM.replace(NEW_RULE, "");
+    assert_ne!(rules, SYSTEM, "the new rule has other words now");
+    let text = start_text(&Qwen4, &rules, &old_tools(), effort).unwrap();
     let start = tokenizer.encode(&text).unwrap();
     let thinking = effort != ThinkEffort::Off;
     let no_pictures = Pictures::new(&Config::default(), |_| {});

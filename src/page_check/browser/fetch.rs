@@ -4,6 +4,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -17,6 +19,9 @@ pub enum Doing {
     Checking,
     Unpacking,
 }
+
+/// How often it asks whether to go on while nothing arrives.
+const LOOK: Duration = Duration::from_millis(100);
 
 /// Said when `tell` didn't want to go on.
 pub const STOPPED: &str = "Stopped";
@@ -37,7 +42,7 @@ pub fn load(source: &Source, part: &Path, tell: &mut dyn FnMut(Doing, u64) -> bo
     }
     if !is_right(source, part, tell)? {
         std::fs::remove_file(part).map_err(cant)?;
-        return Err("It arrived damaged and was thrown away. Try it once more".to_owned());
+        return Err("The download was damaged and has been deleted. Try again".to_owned());
     }
     Ok(())
 }
@@ -49,13 +54,19 @@ fn arrive(source: &Source, part: &Path, have: u64, tell: &mut dyn FnMut(Doing, u
     }
     let running = start(Ask { address: Address::read(&source.address)?, method: "GET", path: "", headers, body: Vec::new() });
     let (mut file, mut done) = (None, have);
-    for piece in &running.pieces {
+    loop {
+        let piece = match running.pieces.recv_timeout(LOOK) {
+            Ok(piece) => piece,
+            Err(RecvTimeoutError::Timeout) if tell(Doing::Loading, done) => continue,
+            Err(RecvTimeoutError::Timeout) => return Err(STOPPED.to_owned()),
+            Err(RecvTimeoutError::Disconnected) => Err(Failure::Broken),
+        };
         match piece.map_err(words)? {
             Piece::Head { status, .. } => {
                 // A server that doesn't know parts sends everything again.
                 let goes_on = status == 206 && have > 0;
                 if status != 200 && !goes_on {
-                    return Err(format!("The server answered with {status}"));
+                    return Err(format!("The server returned error {status}"));
                 }
                 let mut open = OpenOptions::new();
                 open.create(true).write(true).append(goes_on).truncate(!goes_on);
@@ -65,9 +76,9 @@ fn arrive(source: &Source, part: &Path, have: u64, tell: &mut dyn FnMut(Doing, u
             Piece::Data(data) => {
                 done += data.len() as u64;
                 if done > source.bytes {
-                    return Err("The server sent something else".to_owned());
+                    return Err("The server sent an unexpected answer".to_owned());
                 }
-                file.as_mut().ok_or("The server sent something else")?.write_all(&data).map_err(cant)?;
+                file.as_mut().ok_or("The server sent an unexpected answer")?.write_all(&data).map_err(cant)?;
             }
             Piece::End => break,
         }
@@ -98,16 +109,16 @@ fn is_right(source: &Source, part: &Path, tell: &mut dyn FnMut(Doing, u64) -> bo
 }
 
 fn cant(error: std::io::Error) -> String {
-    format!("The file can't be written or read ({error})")
+    format!("The file can't be read or written ({error})")
 }
 
 fn words(failure: Failure) -> String {
     match failure {
-        Failure::Offline => "There is no internet".to_owned(),
+        Failure::Offline => "There is no internet connection".to_owned(),
         Failure::NotReached => "The server can't be reached".to_owned(),
-        Failure::Slow => "The server takes too long".to_owned(),
-        Failure::NotSafe => "The connection isn't safe, so nothing was loaded".to_owned(),
-        Failure::Broken => "The connection broke off. What has arrived is kept".to_owned(),
+        Failure::Slow => "The server took too long to answer".to_owned(),
+        Failure::NotSafe => "The connection isn't secure, so nothing was downloaded".to_owned(),
+        Failure::Broken => "The connection was lost. What has been downloaded is kept".to_owned(),
         Failure::Other(number) => format!("The connection failed ({number})"),
     }
 }

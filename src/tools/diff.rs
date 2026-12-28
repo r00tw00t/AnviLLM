@@ -25,7 +25,19 @@ const MOST_PAIRS: usize = 1_000_000;
 /// The changed lines with a little around them. Empty when nothing changed.
 pub fn compare(old: &str, new: &str) -> Vec<Line> {
     let (old, new): (Vec<_>, Vec<_>) = (old.lines().collect(), new.lines().collect());
-    let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    shorten(whole(&old, &new).0)
+}
+
+/// Every line of both, for work that depends on which ones stay. `None` when the part that changed is too long
+/// to tell.
+pub fn exact(old: &[&str], new: &[&str]) -> Option<Vec<Line>> {
+    let (lines, exact) = whole(old, new);
+    exact.then_some(lines)
+}
+
+/// Every line of both, and whether all that stay are known as such.
+fn whole(old: &[&str], new: &[&str]) -> (Vec<Line>, bool) {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let most = old.len().min(new.len()) - start;
     let end = old.iter().rev().zip(new.iter().rev()).take(most).take_while(|(a, b)| a == b).count();
     let same = |at: usize| Line {
@@ -34,15 +46,20 @@ pub fn compare(old: &str, new: &str) -> Vec<Line> {
         text: new[at].to_owned(),
     };
     let mut lines: Vec<Line> = (0..start).map(same).collect();
-    lines.extend(middle(&old[start..old.len() - end], &new[start..new.len() - end], start));
+    let (old, middle_of_new) = (&old[start..old.len() - end], &new[start..new.len() - end]);
+    lines.extend(middle(old, middle_of_new, start));
     lines.extend((new.len() - end..new.len()).map(same));
-    shorten(lines)
+    (lines, are_few(old, middle_of_new))
+}
+
+fn are_few(old: &[&str], new: &[&str]) -> bool {
+    old.len() * new.len() <= MOST_PAIRS
 }
 
 /// Compare the part between the common start and end by its longest common lines. Leaves out nothing.
-pub fn middle(old: &[&str], new: &[&str], first: usize) -> Vec<Line> {
+fn middle(old: &[&str], new: &[&str], first: usize) -> Vec<Line> {
     let width = new.len() + 1;
-    let small = old.len() * new.len() <= MOST_PAIRS;
+    let small = are_few(old, new);
     // How many lines the two rests have in common, from every pair of places.
     let mut common = vec![0u32; if small { (old.len() + 1) * width } else { 0 }];
     if small {
