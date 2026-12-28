@@ -1,0 +1,62 @@
+// Skills: instructions for one kind of work. Connected in `src/settings/skills.rs`.
+
+import { Heading, SettingLine, Switch, Separator, Scroller } from "controls.slint";
+import { Button } from "../form.slint";
+
+export struct SkillLine { name: string, about: string, badge: string, problem: string, on: bool }
+
+export global SkillSettings {
+    in property <bool> on;
+    in property <[SkillLine]> skills;
+    in property <string> total;
+    in property <string> problem;
+    callback toggled;
+    callback toggle-one(int);
+    callback open-folder;
+    callback look-again;
+}
+
+export component SkillSection inherits Scroller {
+    content-height: lines.preferred-height;
+    lines := VerticalLayout {
+        y: 0px;
+        width: 100%;
+        height: self.preferred-height;
+        padding-left: 22px;
+        padding-right: 22px;
+        Heading { text: "Skills"; }
+        SettingLine {
+            title: "Use skills";
+            about: "A skill is a folder with instructions for one kind of task. The model sees its name and when to use it, and reads the rest when a task needs it. Off: the model doesn't know about them.";
+            problem: SkillSettings.problem;
+            Switch { on: SkillSettings.on; toggled => { SkillSettings.toggled(); } }
+        }
+        if SkillSettings.on: VerticalLayout {
+            SettingLine {
+                title: "Your skills";
+                about: "Put a skill (a folder with a SKILL.md) into this folder and press Refresh. Only use skills you trust, because the model follows their instructions. They can't change which tools ask for permission.";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: "Refresh"; clicked => { SkillSettings.look-again(); } }
+                    Button { text: "Open folder"; clicked => { SkillSettings.open-folder(); } }
+                }
+            }
+            for skill[at] in SkillSettings.skills: VerticalLayout {
+                padding-left: 18px;
+                Separator { }
+                SettingLine {
+                    title: skill.name;
+                    about: skill.about;
+                    badge: skill.badge;
+                    problem: skill.problem;
+                    Switch { on: skill.on; enabled: skill.on || skill.problem == ""; toggled => { SkillSettings.toggle-one(at); } }
+                }
+            }
+            Separator { }
+            SettingLine {
+                title: SkillSettings.skills.length == 0 ? "None yet" : "Tokens in every chat";
+                about: SkillSettings.total;
+            }
+        }
+    }
+}

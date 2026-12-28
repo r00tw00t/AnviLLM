@@ -5,8 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::documents::{self, outline::page_in, Kind, NEVER};
+
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
 const MOST_FILES: usize = 5_000;
+/// PDF and Word files take longer, a moment for each.
+const MOST_DOCUMENTS: usize = 500;
 const DEEPEST: usize = 8;
 /// Pieces of about this many bytes, cut between lines.
 const PIECE: usize = 1_000;
@@ -27,6 +31,9 @@ const COMMON: &str = " hello hi hey thanks thank please ok okay yes no yeah nope
     as by be or we he she do did does it if so my me your about och att det som en ett är på för med \
     jag du den har inte om av till vad hur när var kan ska vi de han hon hej tack ja nej ";
 
+/// Time and size of a file, to see when it changes.
+type Stamp = (Option<SystemTime>, u64);
+
 /// The piece where a word stands, and how often.
 type Place = (usize, u32);
 
@@ -39,18 +46,28 @@ struct Piece {
 
 struct Source {
     name: String,
-    /// Time and size of the file, to see when it changes.
-    stamp: (Option<SystemTime>, u64),
+    stamp: Stamp,
     pieces: Vec<Piece>,
+    /// Of a PDF: the lines where its pages begin, and their numbers.
+    pages: Vec<(usize, usize)>,
     /// The pieces that have a word, and how often. So a question looks up its words once for each
     /// file and not for each piece.
     words: HashMap<String, Vec<Place>>,
 }
 
+impl Source {
+    /// Such as `ideas.md:12`, or `report.pdf, page 3`.
+    fn place(&self, line: usize) -> String {
+        match self.pages.iter().rev().find(|(start, _)| *start <= line) {
+            Some((_, page)) => format!("{}, page {page}", self.name),
+            None => format!("{}:{line}", self.name),
+        }
+    }
+}
+
 /// A piece of a note that fits the question.
 #[derive(Debug, PartialEq)]
 pub struct Found {
-    /// Such as `ideas.md:12`.
     pub place: String,
     pub text: String,
 }
@@ -62,35 +79,55 @@ pub struct Library {
 
 impl Library {
     /// Read what is new or changed in the folder, and forget what is gone. `chat` gives the
-    /// title and text of a saved chat.
-    pub fn refresh(&mut self, notes: &Path, chats: &[PathBuf], chat: impl Fn(&Path) -> Option<(String, String)>) {
+    /// title and text of a saved chat. New PDF and Word files are only read when there is `time` for them.
+    /// Gives how many are left for later.
+    pub fn refresh(&mut self, notes: &Path, chats: &[PathBuf], time: bool, chat: impl Fn(&Path) -> Option<(String, String)>) -> usize {
         let mut files = Vec::new();
         list(notes, 0, &mut files);
         let known: HashSet<&PathBuf> = files.iter().chain(chats).collect();
         self.sources.retain(|path, _| known.contains(path));
+        let (mut documents, mut left) = (0, 0);
         for path in &files {
             let name = path.strip_prefix(notes).unwrap_or(path).to_string_lossy().replace('\\', "/");
-            self.read(path, || Some((name, crate::encoding::decode(std::fs::read(path).ok()?)?)));
+            if is_document(path) {
+                documents += 1;
+                if documents > MOST_DOCUMENTS {
+                    continue;
+                }
+                if !time {
+                    left += usize::from(!self.knows(path));
+                    continue;
+                }
+                self.read(path, u64::MAX, || Some((name, documents::read(path, &NEVER).ok()?.text)));
+                continue;
+            }
+            self.read(path, MOST_BYTES, || Some((name, crate::encoding::decode(std::fs::read(path).ok()?)?)));
         }
         for path in chats {
-            self.read(path, || chat(path).map(|(title, text)| (format!("Chat “{title}”"), text)));
+            self.read(path, MOST_BYTES, || chat(path).map(|(title, text)| (format!("Chat “{title}”"), text)));
         }
+        left
     }
 
-    fn read(&mut self, path: &Path, text: impl FnOnce() -> Option<(String, String)>) {
-        let Ok(info) = path.metadata() else {
-            return;
-        };
-        let stamp = (info.modified().ok(), info.len());
-        if self.sources.get(path).is_some_and(|source| source.stamp == stamp) {
+    fn knows(&self, path: &Path) -> bool {
+        stamp(path).is_none_or(|stamp| self.sources.get(path).is_some_and(|source| source.stamp == stamp))
+    }
+
+    fn read(&mut self, path: &Path, most: u64, text: impl FnOnce() -> Option<(String, String)>) {
+        if self.knows(path) {
             return;
         }
-        let (name, text) = match info.len() <= MOST_BYTES {
+        let Some(stamp) = stamp(path) else {
+            return;
+        };
+        let (name, text) = match stamp.1 <= most {
             true => text().unwrap_or_default(),
             false => Default::default(),
         };
         let (pieces, words) = cut(&text);
-        self.sources.insert(path.to_owned(), Source { name, stamp, pieces, words });
+        let starts = text.lines().enumerate().filter(|_| is_document(path));
+        let pages = starts.filter_map(|(at, line)| Some((at + 1, page_in(line)?))).collect();
+        self.sources.insert(path.to_owned(), Source { name, stamp, pieces, pages, words });
     }
 
     pub fn count(&self) -> usize {
@@ -139,11 +176,20 @@ impl Library {
         hits.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)).then(a.2.line.cmp(&b.2.line)));
         hits.truncate(most);
         let found = hits.into_iter().map(|(_, source, piece)| Found {
-            place: format!("{}:{}", source.name, piece.line),
+            place: source.place(piece.line),
             text: piece.text.clone(),
         });
         found.collect()
     }
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let info = path.metadata().ok()?;
+    Some((info.modified().ok(), info.len()))
+}
+
+fn is_document(path: &Path) -> bool {
+    matches!(Kind::of(path), Some(Kind::Pdf | Kind::Word))
 }
 
 fn list(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) {
@@ -163,7 +209,7 @@ fn list(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) {
         let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
         if kind.is_dir() && depth < DEEPEST {
             list(&path, depth + 1, files);
-        } else if kind.is_file() && ENDINGS.contains(&ending.as_str()) {
+        } else if kind.is_file() && (ENDINGS.contains(&ending.as_str()) || is_document(&path)) {
             files.push(path);
         }
     }
