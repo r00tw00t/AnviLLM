@@ -1,0 +1,101 @@
+// MCP servers, lines of the section Advanced. Connected in `src/settings/mcp/`.
+
+import { Theme } from "../widgets.slint";
+import { Button } from "../form.slint";
+import { SettingLine, Switch, Link, Separator } from "controls.slint";
+
+export struct McpTool { name: string, about: string, on: bool, usable: bool }
+export struct McpLine { name: string, about: string, badge: string, problem: string, on: bool, asking: bool }
+
+export global McpSettings {
+    in property <bool> on;
+    in property <[McpLine]> servers;
+    // The server whose tools are shown, or -1.
+    in property <int> open: -1;
+    in property <[McpTool]> tools;
+    in property <string> total;
+    in property <string> problem;
+    callback toggled;
+    callback toggle-server(int);
+    callback toggle-tool(int);
+    callback show-tools(int);
+    callback look-again(int);
+    // The place in the list, or -1 for a new one.
+    callback edit(int);
+    // A server has answered on another thread.
+    callback answered;
+}
+
+component ToolLine inherits HorizontalLayout {
+    in property <McpTool> tool;
+    callback toggled;
+    padding-left: 18px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    spacing: 20px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 1px;
+        Text { text: root.tool.name; color: root.tool.usable ? Theme.soft : Theme.muted; font-size: 13px; }
+        if root.tool.about != "": Text { text: root.tool.about; color: Theme.muted; font-size: 12px; overflow: elide; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Switch { on: root.tool.on; enabled: root.tool.usable; toggled => { root.toggled(); } }
+    }
+}
+
+export component McpLines inherits VerticalLayout {
+    SettingLine {
+        title: "MCP servers";
+        about: "Other programs that give the model more tools, such as Blender, a game engine or a browser. Off: none of them run, and the model doesn't know about them.";
+        problem: McpSettings.problem;
+        Switch { on: McpSettings.on; toggled => { McpSettings.toggled(); } }
+    }
+    if McpSettings.on: VerticalLayout {
+        padding-left: 18px;
+        for server[at] in McpSettings.servers: VerticalLayout {
+            Separator { }
+            SettingLine {
+                title: server.name;
+                about: server.about;
+                badge: server.badge;
+                problem: server.problem;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        text: server.asking ? "Starting" : server.problem != "" ? "Try again" : McpSettings.open == at ? "Hide tools" : "Tools";
+                        enabled: !server.asking;
+                        clicked => {
+                            if (server.problem != "") { McpSettings.look-again(at); } else { McpSettings.show-tools(at); }
+                        }
+                    }
+                    Button { text: "Edit"; clicked => { McpSettings.edit(at); } }
+                    VerticalLayout {
+                        alignment: center;
+                        Switch { on: server.on; toggled => { McpSettings.toggle-server(at); } }
+                    }
+                }
+            }
+            if McpSettings.open == at: VerticalLayout {
+                padding-bottom: 12px;
+                for tool[number] in McpSettings.tools: ToolLine {
+                    tool: tool;
+                    toggled => { McpSettings.toggle-tool(number); }
+                }
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-top: 6px;
+                    alignment: start;
+                    Link { text: "Refresh the list of tools"; clicked => { McpSettings.look-again(at); } }
+                }
+            }
+        }
+        Separator { }
+        SettingLine {
+            title: McpSettings.servers.length == 0 ? "None yet" : "Add another";
+            about: McpSettings.total;
+            Button { text: "Add"; clicked => { McpSettings.edit(-1); } }
+        }
+    }
+}

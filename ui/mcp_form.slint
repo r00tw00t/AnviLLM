@@ -1,0 +1,123 @@
+// The form for one MCP server, in the middle of the window. Connected in `src/settings/mcp/form.rs`.
+
+import { Theme } from "widgets.slint";
+import { Label, Button, Field, Dialog } from "form.slint";
+
+export global McpForm {
+    in property <bool> shown;
+    // The server was added before.
+    in property <bool> known;
+    // Its name before the change.
+    in-out property <string> editing;
+    in-out property <string> json;
+    in-out property <string> name;
+    in-out property <string> command;
+    in-out property <string> values;
+    // Who keeps the values: Windows, or a keyring on Linux. Empty: nobody, and they are gone when the window closes.
+    in property <string> keeper;
+    in property <string> message;
+    // The JSON has several servers, which are added at once.
+    in property <int> several;
+    callback json-edited;
+    callback edited;
+    callback save;
+    callback delete;
+    callback cancel;
+}
+
+export component McpFormLayer inherits Dialog {
+    property <bool> asked;
+    wanted-height: McpForm.known ? 450px : 580px;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 5px;
+        Text {
+            text: McpForm.known ? "MCP server" : "Add an MCP server";
+            color: Theme.text;
+            font-size: 18px;
+            font-weight: 600;
+        }
+        Text {
+            text: "It runs with your permissions: it can access your files, also outside the project folder, and the internet. Only add programs you trust. Default and Auto ask before every call, YOLO doesn't.";
+            color: Theme.cloud;
+            font-size: 12.5px;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 3px; }
+        if !McpForm.known: VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 5px;
+            alignment: start;
+            Label { text: "Paste the JSON from the server's page, or fill in the fields below"; }
+            json := Field {
+                lines: true;
+                height: 92px;
+                text <=> McpForm.json;
+                hint: "{ \"mcpServers\": { \"blender\": { \"command\": \"uvx\", \"args\": [\"blender-mcp\"] } } }";
+                edited => { McpForm.json-edited(); }
+                init => { self.start(); }
+            }
+            Rectangle { height: 3px; }
+        }
+        Label { text: "Name"; }
+        Field {
+            text <=> McpForm.name;
+            hint: "A short name, such as blender";
+            edited => { McpForm.edited(); }
+        }
+        Rectangle { height: 3px; }
+        Label { text: "Command and arguments"; }
+        Field {
+            text <=> McpForm.command;
+            hint: "For example uvx blender-mcp. Put \" around a path with spaces";
+            edited => { McpForm.edited(); }
+        }
+        Rectangle { height: 3px; }
+        Label { text: "Environment variables, one per line, if it needs any"; }
+        Field {
+            lines: true;
+            vertical-stretch: 1;
+            min-height: 70px;
+            text <=> McpForm.values;
+            hint: "API_KEY=...";
+            edited => { McpForm.edited(); }
+        }
+        Text {
+            text: McpForm.keeper == "" ? "No keyring found: the values are kept until AnviLLM closes." : "The values are stored in " + (McpForm.keeper == "Windows" ? "Windows Credential Manager" : McpForm.keeper) + ", not in a file.";
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 3px; }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.asked ? "Delete it and its values?" : McpForm.message;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            if McpForm.known: Button {
+                text: "Delete";
+                tint: root.asked ? #e07a6c : Theme.text;
+                clicked => {
+                    if (root.asked) { McpForm.delete(); } else { root.asked = true; }
+                }
+            }
+            Button {
+                text: root.asked ? "Keep" : "Cancel";
+                clicked => {
+                    if (root.asked) { root.asked = false; } else { McpForm.cancel(); }
+                }
+            }
+            Button {
+                text: McpForm.known ? "Save" : McpForm.several > 1 ? "Add " + McpForm.several + " and start" : "Add and start";
+                main: true;
+                enabled: McpForm.several > 1 || (McpForm.name != "" && McpForm.command != "");
+                clicked => { McpForm.save(); }
+            }
+        }
+    }
+}

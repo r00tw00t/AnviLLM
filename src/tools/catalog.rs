@@ -1,5 +1,5 @@
-//! Every tool there is for the model. This is the only place that lists them; `opening.rs` leaves
-//! out what the user has turned off.
+//! Every tool that AnviLLM itself has for the model. This is the only place that lists them;
+//! `opening.rs` leaves out what the user has turned off, and `added.rs` has those of other programs.
 //!
 //! The descriptions are written for the model and cost context on every chat, so each rule is
 //! said once, here, and nowhere else in the prompt.
@@ -32,6 +32,8 @@ pub enum Kind {
     Switch,
     /// A list of words.
     Words,
+    /// As another program describes it, in JSON Schema. `text`: the value is no JSON, but plain text.
+    Schema { json: &'static str, text: bool },
 }
 
 impl Parameter {
@@ -54,6 +56,8 @@ pub const RUN_COMMAND: &str = "run_command";
 pub const VERIFY_FILE: &str = "verify_file";
 pub const OPEN_FILE: &str = "open_file";
 pub const WRITE_FILE: &str = "write_file";
+/// Only offered with the list of skills in its description, see `skill.rs`.
+pub const READ_SKILL: &str = "read_skill";
 /// These only read, and only in the project's folder. One permission covers them all, so a new tool
 /// goes in here only when that is true for it.
 pub const READING: [&str; 4] = ["read_file", "get_file_outline", "search_file", "list_dir"];
@@ -67,7 +71,7 @@ pub const TOOLS: &[Tool] = &[
         failed: "Could not read",
         subject: "path",
         changes_files: false,
-        description: "Read a text file, or part of it.",
+        description: "Read a text, PDF or Word file, or part of it.",
         parameters: &[
             needs("path", "File in the project"),
             may("offset", "First line, from 1").as_a(Kind::Number),
@@ -82,7 +86,7 @@ pub const TOOLS: &[Tool] = &[
         failed: "Could not look through",
         subject: "path",
         changes_files: false,
-        description: "List the functions and types of a code file with their lines. Use it \
+        description: "List the functions and types of a code file, or the pages or headings of a document, with their lines. Use it \
                       before reading a large file.",
         parameters: &[needs("path", "File in the project")],
     },
@@ -198,8 +202,25 @@ pub const TOOLS: &[Tool] = &[
                       as well, before the call.",
         parameters: &[needs("emoji", "One emoji")],
     },
+    Tool {
+        name: READ_SKILL,
+        doing: "Reading the skill",
+        done: "Read the skill",
+        wish: "read the skill",
+        failed: "Could not read the skill",
+        subject: "name",
+        changes_files: false,
+        description: "Read a skill: instructions that the user has added for one kind of work. When the task \
+                      fits one, read it before you begin and follow it. What the user writes in the \
+                      chat counts more. Skills:",
+        parameters: &[
+            needs("name", "One of the names below the word Skills"),
+            may("file", "Another file of the skill, when its instructions name one"),
+            may("offset", "First line, from 1").as_a(Kind::Number),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Tool> {
-    TOOLS.iter().find(|tool| tool.name == name)
+    TOOLS.iter().find(|tool| tool.name == name).or_else(|| super::added::find(name))
 }

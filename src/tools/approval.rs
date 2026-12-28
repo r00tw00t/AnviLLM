@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::added::is_added;
 use super::catalog::{OPEN_FILE, READING, REACT, RUN_COMMAND, VERIFY_FILE, WRITE_FILE};
 use super::opening::{is_looked_at, opening, Opening};
 use super::Call;
@@ -37,8 +38,8 @@ impl Mode {
     pub fn explanation(self, untrusted: bool) -> &'static str {
         match self {
             Self::Default => "asks before every tool",
-            Self::Auto if untrusted => "asks every time, because of the file",
-            Self::Auto => "asks only before risky ones",
+            Self::Auto if untrusted => "asks every time, because of the added content",
+            Self::Auto => "asks only before risky actions",
             Self::Yolo => "asks only before opening programs",
         }
     }
@@ -110,9 +111,9 @@ pub fn lasting(call: &Call, untrusted: bool) -> Lasting {
 }
 
 /// Under which name a permission is remembered: one for all reading. `None` for calls that must be looked at every
-/// time: changes to files, cargo and rustc, which can run any code in the project, and opening what could run.
+/// time: changes to files, cargo and rustc, which can run any code in the project, opening what could run, and tools of other programs.
 fn remember_as(call: &Call) -> Option<String> {
-    if call.tool.changes_files {
+    if call.tool.changes_files || is_added(call.tool) {
         return None;
     }
     if READING.contains(&call.tool.name) {
@@ -132,6 +133,7 @@ fn remember_as(call: &Call) -> Option<String> {
 /// Calls that Auto still asks about.
 fn is_risky(call: &Call) -> bool {
     match call.tool.name {
+        _ if is_added(call.tool) => true,
         // A compiler too: rustc can build a macro and then runs it while it compiles the next file.
         VERIFY_FILE | RUN_COMMAND => true,
         WRITE_FILE if call.get("part").map(str::trim) == Some("last") => true,
@@ -160,14 +162,15 @@ fn is_sensitive(path: &str) -> bool {
         return true;
     }
     let path = path.to_lowercase().replace('\\', "/");
-    let parts: Vec<_> = path.split('/').map(|part| part.trim_end_matches(['.', ' '])).collect();
-    let Some(name) = parts.iter().rev().find(|part| !part.is_empty()) else {
+    // `a/./b` and `a//b` are `a/b`.
+    let parts: Vec<_> = path.split('/').map(|part| part.trim_end_matches(['.', ' '])).filter(|part| !part.is_empty()).collect();
+    let Some(name) = parts.last() else {
         return true;
     };
     NAMES.contains(name)
         || [".ps1", ".bat", ".cmd"].iter().any(|ending| name.ends_with(ending))
         || parts.iter().any(|part| [".git", ".cargo"].contains(part))
-        || path.ends_with(".vscode/tasks.json")
+        || parts.ends_with(&[".vscode", "tasks.json"])
 }
 
 #[cfg(test)]

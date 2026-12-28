@@ -4,14 +4,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::added::is_added;
 use super::catalog::REACT;
+use super::denied::DENIED;
 use super::diff::Line;
 use super::parse::Broken;
 use super::path::refuse;
 use super::{Approvals, Call, Outcome, ToolRunner, Undo, MAX_CALLS};
 
-/// What the model reads after a call that did not run.
-pub const DENIED: &str = "The user did not allow this. Do not send it again.";
 pub const NO_FOLDER: &str = "This project has no folder yet. Ask the user to choose one.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -67,21 +67,28 @@ impl Activity {
     /// One line for the chat: "Read src/main.rs".
     pub fn label(&self) -> String {
         let Ok(call) = &self.call else {
-            return "Broken call, sent back to the model".to_owned();
+            return "Invalid tool call, sent back to the model".to_owned();
         };
         let (tool, subject) = (call.tool, call.subject());
-        match self.state {
+        let label = match self.state {
             State::Waiting | State::Running => format!("{} {subject}", tool.doing),
             State::Asking => format!("AnviLLM wants to {} {}", tool.wish, call.whole_subject()),
             State::Done => format!("{} {subject}", tool.done),
             State::Failed => format!("{} {subject}", tool.failed),
             State::Denied => format!("Not allowed to {} {subject}", tool.wish),
             State::Stopped => format!("Stopped before it could {} {subject}", tool.wish),
-        }
+        };
+        // A tool of another program has no subject.
+        label.trim_end().to_owned()
     }
 
     pub fn changes_files(&self) -> bool {
         self.call.as_ref().is_ok_and(|call| call.tool.changes_files)
+    }
+
+    /// It has an answer that another program sent.
+    pub fn from_outside(&self) -> bool {
+        matches!(self.state, State::Done | State::Failed) && self.call.as_ref().is_ok_and(|call| is_added(call.tool))
     }
 
     /// The emoji, when this is a reaction to the user's message.
@@ -182,6 +189,8 @@ pub fn answer(
     if answer == Answer::Deny {
         activity.changes.clear();
         activity.end(State::Denied, DENIED);
+        // It keeps nothing of what it has shown for the question.
+        runner.cancel();
         return;
     }
     if answer == Answer::AllowForChat {
@@ -195,7 +204,12 @@ pub fn answer(
 pub fn stop(calls: &mut [Activity], runner: &mut dyn ToolRunner) {
     for activity in calls {
         match activity.state {
-            State::Running => runner.cancel(),
+            State::Running => {
+                if let Some(outcome) = runner.cancel() {
+                    activity.finish(outcome);
+                    continue;
+                }
+            }
             State::Waiting | State::Asking => activity.changes.clear(),
             _ => continue,
         }

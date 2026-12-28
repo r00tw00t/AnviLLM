@@ -8,7 +8,9 @@ use slint::{ComponentHandle, Model as _, ModelRc, SharedString, VecModel};
 
 use crate::app::{App, Shared};
 use crate::connecting::{on, Handles};
+use crate::engine::State;
 use crate::options::{self, shown, Kind, Options, Setting, Used, GROUPS};
+use super::ple_file;
 use crate::{cloud, dialogs, menus, AppWindow, ModelSetting, ModelSettings, SettingKind};
 
 #[derive(Default)]
@@ -77,7 +79,8 @@ pub fn show(ui: &AppWindow, app: &Shared) {
     page.set_waiting(waiting(&app, &options).into());
     page.set_restart(restart(&app, &options).into());
     let rows = &app.model_page.rows;
-    for (row, new) in lines(&app.model_page, &options).into_iter().enumerate() {
+    let ple = ple_file::look(&options, matches!(app.model.state(), State::Loading(_)));
+    for (row, new) in lines(&app.model_page, &options, &ple).into_iter().enumerate() {
         // The fields of the other lines keep what is being written in them.
         match rows.row_data(row) {
             Some(old) if old == new => {}
@@ -91,8 +94,8 @@ fn waiting(app: &App, options: &Options) -> String {
     match options.changed(&app.model_page.loaded, Used::LoadedAgain).len() {
         _ if app.model.cloud().is_some() => String::new(),
         0 => String::new(),
-        1 => "One change is used when the model is loaded again.".to_owned(),
-        count => format!("{count} changes are used when the model is loaded again."),
+        1 => "1 change takes effect when the model is reloaded.".to_owned(),
+        count => format!("{count} changes take effect when the model is reloaded."),
     }
 }
 
@@ -103,11 +106,11 @@ fn restart(app: &App, options: &Options) -> String {
     };
     match options.changed(started, Used::NewStart)[..] {
         [] => String::new(),
-        _ => "Close AnviLLM and start it again to use the change to Preheat.".to_owned(),
+        _ => "Restart AnviLLM to apply the change to Preheat.".to_owned(),
     }
 }
 
-fn lines(page: &Page, options: &Options) -> Vec<ModelSetting> {
+fn lines(page: &Page, options: &Options, ple: &ple_file::Look) -> Vec<ModelSetting> {
     let line = |(row, (group, at, setting)): (usize, (&options::Group, usize, &Setting))| {
         let chosen = options.get(setting.name).map(shown);
         let choices: &[&str] = if let Kind::Choice(all) = setting.kind { all } else { &[] };
@@ -121,17 +124,22 @@ fn lines(page: &Page, options: &Options) -> Vec<ModelSetting> {
         let field = kind == SettingKind::Text;
         let problem = page.problem.as_ref().filter(|(place, _)| *place == row).map(|(_, text)| text.clone());
         let gone = || options.path(setting.name).is_some_and(|file| !file.is_file());
-        let problem = problem.or_else(|| (kind == SettingKind::File && gone()).then(|| "This file is not there.".to_owned()));
+        let problem = problem.or_else(|| (kind == SettingKind::File && gone()).then(|| "This file was not found.".to_owned()));
+        let ple = (setting.name == "ple").then_some(ple);
+        let problem = problem.or_else(|| ple?.problem.clone());
+        let off = ple.is_some_and(|ple| ple.off);
+        let about = if off { ple_file::OFF } else { setting.about };
         ModelSetting {
             heading: if at == 0 { group.title.into() } else { SharedString::new() },
             note: note(group.used).into(),
             title: setting.title.into(),
-            about: format!("{}{}", setting.about, options::here::note_here(setting)).into(),
+            about: format!("{}{}", about, options::here::note_here(setting)).into(),
             kind,
             value: chosen.unwrap_or_else(|| if field { "" } else { setting.default }.to_owned()).into(),
             choices: ModelRc::from(choices.as_slice()),
             hint: if setting.default.is_empty() { "Automatic" } else { setting.default }.into(),
             flag: if options.by_flag(setting.name) { setting.flag() } else { String::new() }.into(),
+            off,
             problem: problem.unwrap_or_default().into(),
             reset: if options.in_file(setting.name) && !options.by_flag(setting.name) { back(setting) } else { String::new() }.into(),
             stamp: page.rows.row_data(row).map_or(0, |old| old.stamp),
@@ -142,9 +150,9 @@ fn lines(page: &Page, options: &Options) -> Vec<ModelSetting> {
 
 fn note(used: Used) -> &'static str {
     match used {
-        Used::NextAnswer => "Used from the next answer on.",
-        Used::LoadedAgain => "Used when the model is loaded again.",
-        Used::NewStart => "Used when AnviLLM is started again.",
+        Used::NextAnswer => "Takes effect with the next answer.",
+        Used::LoadedAgain => "Takes effect when the model is reloaded.",
+        Used::NewStart => "Takes effect when AnviLLM is restarted.",
     }
 }
 
@@ -154,10 +162,10 @@ fn back(setting: &Setting) -> String {
         // There is no other model to go back to.
         ("model", ..) => String::new(),
         (_, Kind::File, _) => "Remove".to_owned(),
-        (_, Kind::Switch, "true") => "Back to the default, on".to_owned(),
-        (_, Kind::Switch, _) => "Back to the default, off".to_owned(),
-        (_, _, "") => "Back to automatic".to_owned(),
-        (_, _, default) => format!("Back to the default, {default}"),
+        (_, Kind::Switch, "true") => "Reset to default (on)".to_owned(),
+        (_, Kind::Switch, _) => "Reset to default (off)".to_owned(),
+        (_, _, "") => "Reset to automatic".to_owned(),
+        (_, _, default) => format!("Reset to default ({default})"),
     }
 }
 
@@ -246,7 +254,7 @@ fn open_file(ui: &AppWindow, app: &Shared) {
         return;
     };
     if !place.exists() {
-        return menus::say(ui, app, "There is no file yet. It is made with your first change");
+        return menus::say(ui, app, "There is no settings file yet. It is created with your first change");
     }
     let program = if cfg!(windows) { "notepad" } else { "xdg-open" };
     if let Err(error) = std::process::Command::new(program).arg(&place).spawn() {

@@ -7,33 +7,44 @@
 use std::path::Path;
 
 mod activity;
+pub mod added;
 mod approval;
+mod behind_fence;
 mod call;
 mod catalog;
+mod denied;
 mod diff;
 mod draft;
 mod early;
-mod hidden;
+pub mod hidden;
+pub mod lent;
 mod limit;
 mod opening;
 mod parse;
 mod path;
+mod quoted;
 mod real;
 mod simulated;
+pub mod skill;
+mod unreadable;
+mod value;
 
 pub use activity::{
-    advance, answer, needs_answer, stop, Activity, Answer, Progress, State, DENIED, NO_FOLDER,
+    advance, answer, needs_answer, stop, Activity, Answer, Progress, State, NO_FOLDER,
 };
 pub use approval::{lasting, Approvals, Lasting, Mode};
 pub use call::Call;
-pub use catalog::{Kind, Parameter, Tool, OPEN_FILE, REACT, RUN_COMMAND};
+pub use catalog::{Kind, Parameter, Tool, OPEN_FILE, REACT, READ_SKILL, RUN_COMMAND};
+pub use denied::{only_denied, DENIED};
 pub use diff::{Change, Line};
 pub use draft::describe;
 pub use early::refuse as refuse_early;
 pub use limit::Limit;
 pub use opening::{is_looked_at, offered, opening, opens_later, set_opening, Opening};
 pub use parse::{parse, Broken, JSON_VALUE};
-pub use real::{find_to_open, launch, RealRunner};
+pub use path::{is_device, problem as problem_of_path};
+pub use real::{find_inside, load_text};
+pub use real::{find_to_open, launch, RealRunner, ENVIRONMENT};
 pub use real::{forget_copy, is_kept, keep_copies_in, tidy_copies, turn, Undo};
 pub use simulated::SimulatedRunner;
 
@@ -54,7 +65,8 @@ pub trait ToolRunner {
     }
     /// The result, once it is there. Must return at once.
     fn poll(&mut self) -> Option<Outcome>;
-    fn cancel(&mut self);
+    /// Ends what is running. A file that is just being saved can't be called back, so its result comes out.
+    fn cancel(&mut self) -> Option<Outcome>;
     /// The user has sent a message. What was begun and not finished counts no more.
     fn new_question(&mut self) {}
 }

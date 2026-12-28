@@ -1,6 +1,9 @@
 //! One tool call, as the model asked for it.
 
-use super::catalog::{self, Tool};
+use serde_json::{Map, Value};
+
+use super::added;
+use super::catalog::{self, Kind, Tool};
 
 /// Letters of a path or pattern in one line of text.
 const LONGEST: usize = 80;
@@ -14,7 +17,7 @@ pub struct Call {
 impl Call {
     /// A call that was read before. `None` if the tool no longer exists.
     pub fn known(tool: &str, arguments: Vec<(String, String)>) -> Option<Self> {
-        catalog::find(tool).map(|tool| Self { tool, arguments })
+        catalog::find(tool).or_else(|| added::known(tool)).map(|tool| Self { tool, arguments })
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
@@ -42,6 +45,23 @@ impl Call {
                 if short.len() < subject.trim_end().len() { short + "…" } else { short }
             }
         }
+    }
+
+    /// The arguments in JSON. A value that is not of its kind stays a text.
+    pub fn values(&self) -> Map<String, Value> {
+        let value = |(key, text): &(String, String)| {
+            let kind = self.tool.parameters.iter().find(|parameter| parameter.name == key).map(|found| found.kind);
+            let read = || serde_json::from_str::<Value>(text.trim()).ok();
+            let value = match kind {
+                Some(Kind::Number) => read().filter(Value::is_number),
+                Some(Kind::Switch) => read().filter(Value::is_boolean),
+                Some(Kind::Words) => read().filter(Value::is_array),
+                Some(Kind::Schema { text: false, .. }) => read(),
+                _ => None,
+            };
+            (key.clone(), value.unwrap_or_else(|| text.as_str().into()))
+        };
+        self.arguments.iter().map(value).collect()
     }
 
     /// The program and its arguments, when this call runs a command.
