@@ -21,6 +21,8 @@ const DEEPEST: usize = 8;
 const STEPS: usize = 256;
 /// Saved states of a page. A broken one only ever saves.
 const MOST_SAVED: usize = 512;
+/// All content streams of a page together, before any of it is read.
+const MOST_CONTENT: usize = MOST_TEXT * 4;
 
 #[derive(Clone)]
 struct State {
@@ -40,6 +42,8 @@ struct Instead {
     text: Option<String>,
     /// Groups inside it that are still open.
     open: usize,
+    /// Its piece is in the text already.
+    pushed: bool,
 }
 
 pub struct Reader {
@@ -52,6 +56,8 @@ pub struct Reader {
     /// The last letters and where they began. Some files print twice for bold letters.
     twice: (String, Point),
     pub stopped: bool,
+    /// Something was left out by a bound, not by the clock.
+    pub cut: bool,
     /// All letters, and those that nobody can name.
     pub letters: usize,
     pub unknown: usize,
@@ -61,45 +67,58 @@ impl Reader {
     pub fn new(until: Instant) -> Self {
         Self {
             fonts: HashMap::new(), lines: Lines::default(), until, steps: 0, taken: 0, instead: None, twice: Default::default(),
-            stopped: false, letters: 0, unknown: 0,
+            stopped: false, cut: false, letters: 0, unknown: 0,
         }
     }
 
     pub fn page(&mut self, page: &Page) -> String {
         self.instead = None;
+        self.twice = Default::default();
         // Not through the page, which would keep every page unpacked.
         if let Some(stream) = page.raw().get::<Stream>("Contents") {
             self.stream(&stream, page.resources());
         } else if let Some(streams) = page.raw().get::<Array>("Contents") {
             let mut whole = Vec::new();
             for part in streams.iter::<Stream>() {
-                whole.extend_from_slice(&part.decoded_data().unwrap_or_default());
+                if self.is_over() {
+                    break;
+                }
+                let data = part.decoded_data().unwrap_or_default();
+                let room = MOST_CONTENT.saturating_sub(whole.len());
+                if data.len() > room {
+                    whole.extend_from_slice(&data[..room]);
+                    self.cut = true;
+                    break;
+                }
+                whole.extend_from_slice(&data);
                 whole.push(b' ');
             }
-            self.draw(&whole, page.resources(), Matrix::SAME, 0);
+            self.draw(&whole, page.resources(), Matrix::SAME, 0, None);
         }
         for (stream, matrix) in annotations::filled_in(page) {
             self.instead = None;
-            self.form(&stream, page.resources(), matrix, 1);
+            self.twice = Default::default();
+            self.form(&stream, page.resources(), matrix, 1, None);
         }
         std::mem::take(&mut self.lines).end()
     }
 
     fn stream(&mut self, stream: &Stream, resources: &Resources) {
         if let Ok(data) = stream.decoded_data() {
-            self.draw(&data, resources, Matrix::SAME, 0);
+            self.draw(&data, resources, Matrix::SAME, 0, None);
         }
     }
 
     /// A drawing inside another one.
-    fn form(&mut self, stream: &Stream, around: &Resources, matrix: Matrix, depth: usize) {
+    fn form(&mut self, stream: &Stream, around: &Resources, matrix: Matrix, depth: usize, from: Option<&State>) {
         if depth > DEEPEST {
+            self.cut = true;
             return;
         }
         let Ok(data) = stream.decoded_data() else { return };
         let own = stream.dict().get::<Dict>("Resources").map(Resources::new);
         let matrix = annotations::matrix_of(stream.dict()).then(matrix);
-        self.draw(&data, own.as_ref().unwrap_or(around), matrix, depth);
+        self.draw(&data, own.as_ref().unwrap_or(around), matrix, depth, from);
     }
 
     fn font(&mut self, resources: &Resources, name: &Name) -> Option<Rc<Font>> {
@@ -118,8 +137,11 @@ impl Reader {
         self.stopped
     }
 
-    fn draw(&mut self, data: &[u8], resources: &Resources, matrix: Matrix, depth: usize) {
-        let mut now = State { matrix, font: None, size: 0.0, letter_gap: 0.0, word_gap: 0.0, scale: 1.0, leading: 0.0, rise: 0.0 };
+    fn draw(&mut self, data: &[u8], resources: &Resources, matrix: Matrix, depth: usize, from: Option<&State>) {
+        let mut now = from.cloned().unwrap_or(State {
+            matrix, font: None, size: 0.0, letter_gap: 0.0, word_gap: 0.0, scale: 1.0, leading: 0.0, rise: 0.0,
+        });
+        now.matrix = matrix;
         let mut saved = Vec::new();
         // The start of the line, and the place of the next letter.
         let (mut line, mut at) = (Matrix::SAME, Matrix::SAME);
@@ -179,7 +201,7 @@ impl Reader {
                     let drawing = resources.get_x_object(name.0);
                     let is_form = |stream: &Stream| stream.dict().get::<Name>("Subtype").is_some_and(|kind| &*kind == b"Form");
                     if let Some(drawing) = drawing.filter(is_form) {
-                        self.form(&drawing, resources, now.matrix, depth + 1);
+                        self.form(&drawing, resources, now.matrix, depth + 1, Some(&now));
                     }
                 }
                 Do::BeginMarkedContent(_) => self.group(None),
@@ -208,7 +230,7 @@ impl Reader {
     fn group(&mut self, text: Option<String>) {
         match &mut self.instead {
             Some(instead) => instead.open += 1,
-            None => self.instead = text.map(|text| Instead { text: Some(text), open: 1 }),
+            None => self.instead = text.map(|text| Instead { text: Some(text), open: 1, pushed: false }),
         }
     }
 
@@ -236,19 +258,26 @@ impl Reader {
             if again || !visible {
                 continue;
             }
-            let text = match &mut self.instead {
-                Some(instead) => instead.text.take().unwrap_or_default(),
-                None => glyph.text,
+            let end = place.place(if font.down { (0.0, -1.0) } else { (width, 0.0) });
+            let (text, extend) = match &mut self.instead {
+                Some(instead) if instead.pushed => (String::new(), true),
+                Some(instead) => (instead.text.take().unwrap_or_default(), false),
+                None => (glyph.text, false),
             };
             if text.is_empty() {
+                if extend {
+                    self.lines.extend_end(end);
+                }
                 continue;
+            }
+            if let Some(instead) = &mut self.instead {
+                instead.pushed = true;
             }
             self.taken += text.len();
             if !text.trim().is_empty() {
                 self.letters += 1;
                 self.unknown += usize::from(text == UNKNOWN);
             }
-            let end = place.place(if font.down { (0.0, -1.0) } else { (width, 0.0) });
             let along = (direction.0 / long, direction.1 / long);
             self.lines.push(&Piece { text: &text, start: place.place((0.0, 0.0)), end, along, size });
         }

@@ -1,6 +1,6 @@
 //! A font of a PDF: which letters its codes mean, and how wide they are. The shapes don't matter here.
 
-use hayro_cmap::{BfString, CMap};
+use hayro_cmap::{BfString, CMap, WritingMode};
 use hayro_syntax::object::{Array, Dict, Name, Stream};
 
 use super::encoding::{self, Letters};
@@ -54,11 +54,16 @@ impl Font {
         }
         let inner = font.get::<Array>("DescendantFonts").and_then(|fonts| fonts.iter::<Dict>().next()).unwrap_or_default();
         let named = font.get::<Name>("Encoding").map(|name| name.as_str().to_owned()).unwrap_or_default();
+        let encoded = map(font, "Encoding");
         let codes = match named.starts_with("Uni") && (named.contains("UCS2") || named.contains("UTF16")) {
             true => Codes::Unicode,
-            false => Codes::Wide(map(font, "Encoding")),
+            false => Codes::Wide(encoded),
         };
-        Self { codes, to_letters, widths: Widths::wide(&inner), down: named.ends_with("-V") }
+        let down = match named.is_empty() {
+            true => matches!(&codes, Codes::Wide(Some(list)) if list.metadata().writing_mode == Some(WritingMode::Vertical)),
+            false => named.ends_with("-V"),
+        };
+        Self { codes, to_letters, widths: Widths::wide(&inner), down }
     }
 
     /// The first letter of these bytes, and how many it takes.
@@ -67,6 +72,14 @@ impl Font {
         let two = bytes.len().min(2);
         match &self.codes {
             Codes::Simple(_) => (number(1), 1),
+            Codes::Unicode if bytes.len() >= 4 => {
+                let high = u16::from_be_bytes([bytes[0], bytes[1]]);
+                let low = u16::from_be_bytes([bytes[2], bytes[3]]);
+                match (0xD800..=0xDBFF).contains(&high) && (0xDC00..=0xDFFF).contains(&low) {
+                    true => (number(4), 4),
+                    false => (number(two), two),
+                }
+            }
             Codes::Wide(Some(list)) => {
                 let fits = |count: &usize| {
                     let code = number(*count);
@@ -94,16 +107,39 @@ impl Font {
     }
 
     fn letter(&self, code: u32) -> String {
-        let listed = self.to_letters.as_ref().and_then(|list| list.lookup_bf_string(code)).map(|text| match text {
-            BfString::Char(letter) => letter.to_string(),
-            BfString::String(text) => text,
-        });
+        let listed = self
+            .to_letters
+            .as_ref()
+            .and_then(|list| {
+                list.lookup_bf_string(code).or_else(|| match &self.codes {
+                    Codes::Unicode => unicode_char(code).and_then(|letter| list.lookup_bf_string(letter as u32)),
+                    _ => None,
+                })
+            })
+            .map(|text| match text {
+                BfString::Char(letter) => letter.to_string(),
+                BfString::String(text) => text,
+            });
         let listed = listed.filter(|text| !text.contains(['\0', '\u{FFFD}']));
         let known = listed.or_else(|| match &self.codes {
             Codes::Simple(letters) => letters.get(code as usize)?.clone(),
-            Codes::Unicode => char::from_u32(code).map(String::from),
+            Codes::Unicode => unicode_char(code).map(String::from),
             Codes::Wide(_) => None,
         });
         known.unwrap_or_else(|| UNKNOWN.to_owned())
     }
+}
+
+/// A scalar value, or the pair of UTF-16 surrogates packed into four bytes.
+fn unicode_char(code: u32) -> Option<char> {
+    if let Some(letter) = char::from_u32(code) {
+        return Some(letter);
+    }
+    let high = (code >> 16) as u16;
+    let low = (code & 0xFFFF) as u16;
+    if !(0xD800..=0xDBFF).contains(&high) || !(0xDC00..=0xDFFF).contains(&low) {
+        return None;
+    }
+    let scalar = 0x10000 + ((u32::from(high) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
+    char::from_u32(scalar)
 }

@@ -55,6 +55,7 @@ pub struct Parsed {
 pub fn parse(source: &str, writing: bool) -> Vec<Parsed> {
     let mut blocks = Vec::new();
     let mut paragraph = String::new();
+    let mut list: Option<usize> = None;
     let mut lines = source.lines();
     let flush = |paragraph: &mut String, blocks: &mut Vec<Parsed>, writing: bool| {
         if !paragraph.is_empty() {
@@ -64,12 +65,25 @@ pub fn parse(source: &str, writing: bool) -> Vec<Parsed> {
     };
     while let Some(line) = lines.next() {
         let trimmed = line.trim();
+        let spaces = line.bytes().take_while(|&byte| byte == b' ').count();
+        if !trimmed.is_empty() && list.is_some_and(|base| spaces < base) {
+            list = None;
+        }
+        let without_list = match list {
+            Some(base) if spaces >= base => &line[base..],
+            _ => line,
+        };
         let last = writing && lines.clone().next().is_none();
-        if let Some((fence, language)) = crate::fence::Fence::opens(trimmed) {
+        if let Some((fence, language)) = crate::fence::Fence::opens(without_list) {
             flush(&mut paragraph, &mut blocks, false);
             let mut code = String::new();
             for line in lines.by_ref() {
-                if fence.closes(line) {
+                let spaces = line.bytes().take_while(|&byte| byte == b' ').count();
+                let without_list = match list {
+                    Some(base) if spaces >= base => &line[base..],
+                    _ => line,
+                };
+                if fence.closes(without_list) {
                     break;
                 }
                 if !code.is_empty() {
@@ -89,6 +103,7 @@ pub fn parse(source: &str, writing: bool) -> Vec<Parsed> {
             blocks.push(inline(Kind::Heading, text, last));
         } else if let Some((marker, text)) = list_item(trimmed) {
             flush(&mut paragraph, &mut blocks, false);
+            list = list_indent(line);
             blocks.push(inline(Kind::Item(marker), text, last));
         } else if quoted(trimmed).is_some() {
             flush(&mut paragraph, &mut blocks, false);
@@ -152,6 +167,23 @@ fn list_item(line: &str) -> Option<(String, &str)> {
     (digits > 0).then(|| (line[..=digits].to_owned(), text.trim_start()))
 }
 
+fn list_indent(line: &str) -> Option<usize> {
+    let spaces = line.bytes().take_while(|&byte| byte == b' ').count();
+    let trimmed = line.trim();
+    let width = if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+        1
+    } else {
+        let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || !trimmed[digits..].starts_with(". ") {
+            return None;
+        }
+        digits + 1
+    };
+    let after = &trimmed[width + 1..];
+    let extra = after.len() - after.trim_start_matches(' ').len();
+    Some(spaces + width + 1 + extra)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +223,20 @@ mod tests {
         let quote = "To be or not.\n• one\n2. two";
         assert_eq!(texts, [(Kind::Paragraph, "He said:"), (Kind::Quote, quote), (Kind::Paragraph, "Ok, 3 > 2.")]);
         assert!(parse(">", true).is_empty());
+    }
+
+    #[test]
+    fn a_fence_in_a_list_item_stays_code() {
+        let source = "- Example:\n\n    ~~~sh\n    echo one\n    echo two\n    ~~~\nAfter";
+        let blocks = parse(source, false);
+        let kinds: Vec<_> = blocks.iter().map(|block| (block.kind.clone(), block.text.as_str())).collect();
+        assert_eq!(kinds, [
+            (Kind::Item("•".into()), "Example:"),
+            (Kind::Code("sh".into()), "    echo one\n    echo two"),
+            (Kind::Paragraph, "After"),
+        ]);
+        let plain = parse("    ```sh\n    echo\n", false);
+        assert!(plain.iter().all(|block| !matches!(block.kind, Kind::Code(_))), "a top-level fence stays indented code");
     }
 
     #[test]

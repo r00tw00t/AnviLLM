@@ -119,6 +119,9 @@ impl Session {
     }
 
     fn ask(&mut self, method: &str, params: Value, most: Duration, cancel: &AtomicBool) -> Outcome<Value> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Trouble::Stopped);
+        }
         let id = self.send(method, params)?;
         let answer = self.wait(&[id], Instant::now() + most, cancel);
         if matches!(answer, Err(Trouble::Stopped | Trouble::Slow(_))) {

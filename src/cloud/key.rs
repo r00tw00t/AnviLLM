@@ -82,7 +82,7 @@ fn name(owner: &dyn Owner) -> String {
     format!("AnviLLM/{}", owner.place())
 }
 
-pub use store::{forget, forget_all, has, keeper, load, save};
+pub use store::{forget, forget_all, has, keeper, load, save, try_load};
 
 #[cfg(windows)]
 mod store {
@@ -125,19 +125,28 @@ mod store {
         saved.then_some(()).ok_or_else(problem)
     }
 
-    pub fn load(owner: &dyn Owner) -> Option<Key> {
+    pub fn try_load(owner: &dyn Owner) -> Result<Option<Key>, String> {
         let target = wide(&name(owner));
         let mut found: *mut CREDENTIALW = null_mut();
         // SAFETY: Windows fills in `found` when it says so, and gets it back afterwards.
         unsafe {
             if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) == 0 {
-                return None;
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+                    return Ok(None);
+                }
+                return Err(format!("Windows did not read the key: {error}"));
             }
             let (start, length) = ((*found).CredentialBlob, (*found).CredentialBlobSize as usize);
             let bytes = if start.is_null() { Vec::new() } else { std::slice::from_raw_parts(start, length).to_vec() };
             CredFree(found.cast());
-            owner.read(std::str::from_utf8(&bytes).ok()?).ok()
+            let text = std::str::from_utf8(&bytes).map_err(|_| "The saved key is not text".to_owned())?;
+            owner.read(text).map(Some)
         }
+    }
+
+    pub fn load(owner: &dyn Owner) -> Option<Key> {
+        try_load(owner).ok().flatten()
     }
 
     pub fn forget(owner: &dyn Owner) {
@@ -181,6 +190,8 @@ mod tests {
         let key = Key::read(" abc-123\n").unwrap();
         save(&mine, &key).unwrap();
         assert!(load(&mine) == Some(key.clone()) && load(&other).is_none());
+        assert!(try_load(&other).unwrap().is_none(), "a missing key is confirmed absent");
+        assert!(try_load(&mine).unwrap().is_some(), "an existing key is read");
         assert_eq!(key.take_out_of("Wrong key abc-123!"), "Wrong key [key]!");
         forget(&mine);
         assert!(load(&mine).is_none());

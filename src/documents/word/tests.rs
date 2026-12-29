@@ -113,6 +113,42 @@ fn unpacking_stops_at_the_limit() {
     assert!(read(&zipped(&[("word/document.xml", &zeros)])).unwrap_err().contains("too large"));
 }
 
+#[test]
+fn a_referenced_clipped_empty_note_is_reported() {
+    let cell = "<w:tc><w:p/></w:tc>";
+    let row = format!("<w:tbl><w:tr>{}</w:tr></w:tbl>", cell.repeat(201));
+    let notes = format!(r#"<w:footnotes><w:footnote w:id="4">{row}</w:footnote></w:footnotes>"#);
+    let body = format!("<?xml version=\"1.0\"?><w:document><w:body>{}</w:body></w:document>", p("", "Text") + r#"<w:p><w:r><w:footnoteReference w:id="4"/></w:r></w:p>"#);
+    let document = read(&zipped(&[("word/document.xml", &body), ("word/styles.xml", STYLES), ("word/numbering.xml", NUMBERS), ("word/footnotes.xml", &notes)])).unwrap();
+    assert!(document.more, "the clipped note is reported");
+    assert!(document.text.contains("[^4]") && !document.text.contains("[^4]:"), "an empty definition is not shown: {}", document.text);
+}
+
+#[test]
+fn a_table_in_an_open_text_box_stays_whole() {
+    let cell = |text: &str| format!("<w:tc>{}</w:tc>", p("", text));
+    let row = |left: &str, right: &str| format!("<w:tr>{}{}</w:tr>", cell(left), cell(right));
+    let table = format!("<w:tbl>{}{}</w:tbl>", row("Name", "Price"), row("1", "2"));
+    let body = format!("<w:p><w:r><w:drawing><w:txbxContent>{table}<");
+    let text = read(&document(&body)).unwrap().text;
+    assert!(text.contains("| Name | Price |\n|---|---|\n| 1 | 2 |\n\n"), "{text}");
+}
+
+#[test]
+fn an_unused_cut_note_does_not_mark_the_document_cut() {
+    let cell = "<w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>";
+    let row = format!("<w:tbl><w:tr>{}</w:tr></w:tbl>", cell.repeat(201));
+    let notes = format!(r#"<w:footnotes><w:footnote w:id="4"><w:p><w:r><w:t>Note</w:t></w:r></w:p>{row}</w:footnote></w:footnotes>"#);
+    let doc = |body: &str| {
+        let body = format!("<?xml version=\"1.0\"?><w:document><w:body>{body}</w:body></w:document>");
+        zipped(&[("word/document.xml", &body), ("word/styles.xml", STYLES), ("word/numbering.xml", NUMBERS), ("word/footnotes.xml", &notes)])
+    };
+    let unused = read(&doc(&p("", "Plain text"))).unwrap();
+    assert!(!unused.more && !unused.text.contains("[^4]"), "unused note stays out of the result");
+    let used = read(&doc(&(p("", "Text") + r#"<w:p><w:r><w:footnoteReference w:id="4"/></w:r></w:p>"#))).unwrap();
+    assert!(used.more && used.text.contains("[^4]"), "a cut note that is used is reported");
+}
+
 /// A heading and these paragraphs.
 pub fn file(heading: &str, paragraphs: &[String]) -> Vec<u8> {
     let body: String = paragraphs.iter().map(|text| p("", text)).collect();

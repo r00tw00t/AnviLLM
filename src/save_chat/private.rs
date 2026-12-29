@@ -74,17 +74,34 @@ fn ways_to_write(path: &str) -> impl Iterator<Item = Vec<char>> {
 /// in `C:\\Users`.
 fn ends(text: &[char], at: usize, path: &[char]) -> Option<usize> {
     let mut end = at;
-    for letter in path {
-        if !same(*text.get(end)?, *letter) {
+    let mut part = 0;
+    while part < path.len() {
+        if is_separator(path[part]) {
+            if !is_separator(*text.get(end)?) {
+                return None;
+            }
+            end += 1;
+            while text.get(end).is_some_and(|letter| is_separator(*letter)) {
+                end += 1;
+            }
+            part += 1;
+            while path.get(part).is_some_and(|letter| is_separator(*letter)) {
+                part += 1;
+            }
+            continue;
+        }
+        if !same(*text.get(end)?, path[part]) {
             return None;
         }
         end += 1;
-        if is_separator(*letter) {
-            end += text[end..].iter().take_while(|letter| is_separator(**letter)).count();
-        }
+        part += 1;
     }
     // `C:\Users\anna` is not in `C:\Users\ann`, and `/mnt/home/me` is not `/home/me`.
-    let longer = text.get(end).is_some_and(|letter| letter.is_alphanumeric());
+    let longer = match text.get(end) {
+        Some(letter) if letter.is_alphanumeric() || matches!(letter, '_' | '-') => true,
+        Some('.') => text.get(end + 1).is_some_and(|next| next.is_alphanumeric() || matches!(next, '_' | '-')),
+        _ => false,
+    };
     let before = text[..at].iter().rev().take_while(|letter| !letter.is_whitespace() && !"\"'`:=;,".contains(**letter));
     let deeper = is_separator(path[0]) && at > 0 && text[at - 1].is_alphanumeric() && before.copied().any(is_separator);
     (!longer && !deeper).then_some(end)

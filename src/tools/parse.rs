@@ -15,15 +15,16 @@
 //!
 //! A call that can't be used becomes a [`Broken`], which tells the model what to change.
 
-use super::behind_fence::call_behind;
 use super::call::words;
-use super::catalog::{self, REACT, RUN_COMMAND};
+use super::catalog::{self, Kind, REACT, RUN_COMMAND};
 use super::opening::offered;
-use super::quoted::end_of_example;
 use super::unreadable::unreadable;
 use super::value::value_end;
 use super::Call;
-use crate::fence::Fence;
+
+mod cache;
+mod find;
+pub(super) use cache::read_call;
 
 pub(super) const OPEN: &str = "<tool_call>";
 pub(super) const CLOSE: &str = "</tool_call>";
@@ -50,9 +51,11 @@ pub struct Broken(pub String);
 
 /// `complete` is false while the reply is still being written.
 pub fn parse(source: &str, complete: bool) -> Reply {
+    cache::clear();
     let mut reply = Reply::default();
     let mut rest = source;
-    while let Some((at, bare)) = find_open(rest, complete) {
+    let mut list: Option<usize> = None;
+    while let Some((at, bare)) = find::find_open(rest, complete, &mut list) {
         reply.text.push_str(rest[..at].trim_end());
         if bare {
             match complete {
@@ -62,7 +65,7 @@ pub fn parse(source: &str, complete: bool) -> Reply {
             return reply;
         }
         let body = &rest[at + OPEN.len()..];
-        let (call, end) = read_call(body, false);
+        let (call, end, _) = read_call(body, false, true);
         match call {
             Some(call) => reply.calls.push(call),
             None if complete => reply.calls.push(Err(Broken(
@@ -87,60 +90,6 @@ pub fn parse(source: &str, complete: bool) -> Reply {
     reply
 }
 
-/// The next call that is not an example inside a code block, and whether it is a bare one.
-fn find_open(text: &str, complete: bool) -> Option<(usize, bool)> {
-    let mut at = 0;
-    // The block of code that is open, and where its text begins.
-    let mut code: Option<(Fence, usize)> = None;
-    let mut paragraph = 0;
-    while let Some(line) = text[at..].split_inclusive('\n').next() {
-        let in_block = code.is_some();
-        if let Some((fence, _)) = &code {
-            if let Some(found) = call_behind(fence, line, &text[at..]) {
-                return Some((at + found, false));
-            }
-            if fence.closes(line) {
-                code = None;
-            }
-        } else if let Some((fence, _)) = Fence::opens(line) {
-            code = Some((fence, at + line.len()));
-        } else {
-            if let Some(found) = line.find(OPEN) {
-                if let Some(end) = end_of_example(text, paragraph, at + found, complete) {
-                    (at, paragraph) = (end, end);
-                    continue;
-                }
-                // `<tool_call>` in backticks is only talk about calls.
-                if !line[..found].ends_with('`') {
-                    return Some((at + found, false));
-                }
-            } else if starts_bare_call(line) && ends_with_calls(&text[at..], complete) {
-                return Some((at, true));
-            }
-        }
-        at += line.len();
-        if in_block || code.is_some() || line.trim().is_empty() {
-            paragraph = at;
-        }
-    }
-    // Models forget to end a block of code. Calls at the very end of the reply are still meant.
-    let (_, from) = code.filter(|_| complete)?;
-    let found = text[from..].match_indices(OPEN).map(|(at, _)| from + at);
-    let mut found = found.filter(|&at| text[..at].ends_with('\n') && only_calls(&text[at..]));
-    found.next().map(|at| (at, false))
-}
-
-/// Whole calls and nothing else.
-fn only_calls(mut text: &str) -> bool {
-    while let Some(body) = text.trim_start().strip_prefix(OPEN) {
-        match read_call(body, false) {
-            (Some(Ok(_)), end) => text = &body[end..],
-            _ => return false,
-        }
-    }
-    text.trim().is_empty()
-}
-
 pub(super) fn starts_bare_call(line: &str) -> bool {
     let name = line.strip_prefix(FUNCTION).and_then(|line| line.split_once('>'));
     name.is_some_and(|(name, _)| catalog::find(name.trim()).is_some())
@@ -154,9 +103,9 @@ fn ends_with_calls(mut text: &str, complete: bool) -> bool {
             let begun = || CLOSE.starts_with(text) || started_tag(text) == text.len();
             return text.is_empty() || (!complete && begun());
         }
-        match read_call(text, true) {
-            (Some(_), end) => text = &text[end..],
-            (None, _) => return !complete,
+        match read_call(text, true, true) {
+            (Some(_), end, _) => text = &text[end..],
+            (None, _, _) => return !complete,
         }
     }
 }
@@ -164,7 +113,7 @@ fn ends_with_calls(mut text: &str, complete: bool) -> bool {
 /// All calls of a text that has nothing else in it.
 fn bare_calls(mut text: &str) -> Vec<Result<Call, Broken>> {
     let mut calls = Vec::new();
-    while let (Some(call), end) = read_call(text, true) {
+    while let (Some(call), end, _) = read_call(text, true, true) {
         calls.push(call);
         text = text[end..].trim_start();
         if text.is_empty() {
@@ -184,24 +133,24 @@ fn started_tag(text: &str) -> usize {
     (1..OPEN.len()).rev().find(|&length| text.ends_with(&OPEN[..length])).unwrap_or(0)
 }
 
-/// The call, or `None` while its end is missing, and where the text goes on.
-pub(super) fn read_call(body: &str, bare: bool) -> (Option<Result<Call, Broken>>, usize) {
-    let broken = |message: &str, end: usize| (Some(Err(Broken(message.to_owned()))), end);
+/// The call, or `None` while its end is missing, and where the text goes on. `recovered` says that
+/// the end came from a broken opening and not from the call's own tags. `deep` finds the ends of
+/// parameter values again, which one lookahead must not do.
+pub(super) fn read_call_now(body: &str, bare: bool, deep: bool) -> (Option<Result<Call, Broken>>, usize, bool) {
+    let broken = |message: &str, end: usize, recovered: bool| (Some(Err(Broken(message.to_owned()))), end, recovered);
     let start = body.trim_start();
     let Some(function) = start.strip_prefix(FUNCTION) else {
         return match body.find(CLOSE) {
-            Some(end) => broken(
-                "The call has no <function=name>. Use the format from the tool instructions.",
-                end + CLOSE.len(),
-            ),
-            None => (None, body.len()),
+            Some(end) => broken("The call has no <function=name>. Use the format from the tool instructions.", end + CLOSE.len(), true),
+            None => (None, body.len(), false),
         };
     };
     let Some((name, mut rest)) = function.split_once('>') else {
-        return (None, body.len());
+        return (None, body.len(), false);
     };
     let position = |rest: &str| body.len() - rest.len();
     let mut arguments: Vec<(String, String)> = Vec::new();
+    let mut quoted: Vec<bool> = Vec::new();
     let mut twice = None;
     loop {
         rest = rest.trim_start();
@@ -212,9 +161,9 @@ pub(super) fn read_call(body: &str, bare: bool) -> (Option<Result<Call, Broken>>
         if let Some(after) = if bare { ended.map(|_| after.unwrap_or(rest)) } else { after } {
             let call = match twice {
                 Some(key) => Err(Broken(format!("{name} has two values for {key}. Send one."))),
-                None => check(name.trim(), arguments),
+                None => check(name.trim(), arguments, quoted),
             };
-            return (Some(call), position(after));
+            return (Some(call), position(after), false);
         }
         let Some((key, value)) = rest.strip_prefix(PARAMETER).and_then(|p| p.split_once('>'))
         else {
@@ -222,20 +171,27 @@ pub(super) fn read_call(body: &str, bare: bool) -> (Option<Result<Call, Broken>>
                 Some(end) => broken(
                     &format!("{name} has text outside its parameters. Send the call again."),
                     position(&rest[end + CLOSE.len()..]),
+                    true,
                 ),
-                None => (None, body.len()),
+                None => (None, body.len(), false),
             };
         };
-        let Some(end) = value_end(value, bare) else {
-            return (None, body.len());
+        let Some(end) = value_end(value, bare, deep) else {
+            return (None, body.len(), false);
         };
         let (name, json) = key.trim().strip_suffix(JSON_VALUE).map_or((key.trim(), false), |name| (name, true));
         if arguments.iter().any(|(known, _)| known == name) {
             twice = Some(name.to_owned());
         }
         let text = without_frame(&value[..end]);
-        let decoded = json.then(|| serde_json::from_str(text).ok()).flatten();
-        arguments.push((name.to_owned(), decoded.unwrap_or_else(|| text.to_owned())));
+        let parsed = json.then(|| serde_json::from_str::<serde_json::Value>(text).ok()).flatten();
+        let (stored, was_string) = match parsed {
+            Some(serde_json::Value::String(text)) => (text, true),
+            Some(other) => (other.to_string(), false),
+            None => (text.to_owned(), false),
+        };
+        quoted.push(was_string);
+        arguments.push((name.to_owned(), stored));
         rest = &value[end + PARAMETER_END.len()..];
     }
 }
@@ -246,7 +202,7 @@ pub(super) fn without_frame(value: &str) -> &str {
     value.strip_suffix("\r\n").or(value.strip_suffix('\n')).unwrap_or(value)
 }
 
-fn check(name: &str, arguments: Vec<(String, String)>) -> Result<Call, Broken> {
+fn check(name: &str, mut arguments: Vec<(String, String)>, quoted: Vec<bool>) -> Result<Call, Broken> {
     let Some(tool) = offered().find(|tool| tool.name == name) else {
         let names: Vec<_> = offered().map(|tool| tool.name).collect();
         return Err(Broken(format!("There is no tool {name}. There are: {}.", names.join(", "))));
@@ -262,6 +218,13 @@ fn check(name: &str, arguments: Vec<(String, String)>) -> Result<Call, Broken> {
     for (key, _) in &arguments {
         if !tool.parameters.iter().any(|parameter| parameter.name == key) {
             return Err(Broken(format!("{name} has no parameter {key}.")));
+        }
+    }
+    // A JSON text keeps its type where the schema takes more than texts.
+    for (at, (name, text)) in arguments.iter_mut().enumerate() {
+        let not_text = tool.parameters.iter().any(|one| one.name == *name && matches!(one.kind, Kind::Schema { text: false, .. }));
+        if not_text && quoted.get(at).copied().unwrap_or(false) {
+            *text = serde_json::to_string(&*text).unwrap_or_default();
         }
     }
     let call = Call { tool, arguments };

@@ -15,6 +15,8 @@ const SAME_LINE: f64 = 0.5;
 const BACK: f64 = 0.6;
 /// Lines further apart than this begin a new paragraph.
 const PARAGRAPH: f64 = 1.75;
+/// A line of the text may be at most this long, so the reading tools can reach all of it.
+const LINE: usize = 1_000;
 
 /// Some letters that are written in one go.
 pub struct Piece<'a> {
@@ -82,14 +84,31 @@ impl Lines {
         }
     }
 
+    /// A span with replacement text takes the place of all its letters.
+    pub fn extend_end(&mut self, end: Point) {
+        if let Some(last) = &mut self.last {
+            last.end = end;
+        }
+    }
+
     /// The text of the page.
     pub fn end(self) -> String {
         let mut text = String::with_capacity(self.text.len());
         for line in self.text.trim().lines() {
             let line = line.trim_end();
-            if !line.is_empty() || !text.ends_with("\n\n") {
-                text.push_str(line);
+            if line.is_empty() {
+                if !text.ends_with("\n\n") {
+                    text.push('\n');
+                }
+                continue;
+            }
+            let mut rest = line;
+            while !rest.is_empty() {
+                let end = rest.char_indices().nth(LINE).map_or(rest.len(), |(at, _)| at);
+                let (piece, more) = rest.split_at(end);
+                text.push_str(piece);
                 text.push('\n');
+                rest = more;
             }
         }
         text.truncate(text.trim_end().len());

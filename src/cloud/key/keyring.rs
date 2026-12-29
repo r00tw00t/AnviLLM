@@ -44,14 +44,19 @@ type Outcome<T> = Result<T, Trouble>;
 pub struct Keyring(Connection);
 
 impl Keyring {
-    /// `None` when this desktop has no keyring.
-    pub fn open() -> Option<Self> {
-        let bus = connection::Builder::session().ok()?.method_timeout(WAIT).build().ok()?;
-        let names = zbus::blocking::fdo::DBusProxy::new(&bus).ok()?;
-        let runs = || names.name_has_owner(SERVICE.try_into().ok()?).ok();
+    /// `Ok(None)` when this desktop has no keyring.
+    pub fn open() -> Outcome<Option<Self>> {
+        let bus = connection::Builder::session()?.method_timeout(WAIT).build()?;
+        let names = zbus::blocking::fdo::DBusProxy::new(&bus)?;
+        let runs = names.name_has_owner(SERVICE.try_into().map_err(|_| Trouble::Broken)?)?;
         // It may be started only when somebody asks for it.
-        let can_start = || Some(names.list_activatable_names().ok()?.iter().any(|name| name.as_str() == SERVICE));
-        (runs()? || can_start()?).then(|| Self(bus)).filter(|keyring| keyring.session().is_ok())
+        let can_start = names.list_activatable_names()?.iter().any(|name| name.as_str() == SERVICE);
+        if !runs && !can_start {
+            return Ok(None);
+        }
+        let keyring = Self(bus);
+        keyring.session()?;
+        Ok(Some(keyring))
     }
 
     fn at<'a>(&self, path: impl TryInto<ObjectPath<'a>, Error: Into<zbus::Error>>, part: &'static str) -> Outcome<Proxy<'a>> {
@@ -92,7 +97,8 @@ impl Keyring {
             return Ok(None);
         };
         let (_, _, bytes, _): Secret = self.at(item, "org.freedesktop.Secret.Item")?.call::<_, _, (Secret,)>("GetSecret", &(self.session()?,))?.0;
-        Ok(std::str::from_utf8(&bytes).ok().and_then(|text| owner.read(text).ok()))
+        let text = std::str::from_utf8(&bytes).map_err(|_| Trouble::Broken)?;
+        owner.read(text).map(Some).map_err(|_| Trouble::Broken)
     }
 
     pub fn save(&self, owner: &dyn Owner, key: &Key) -> Outcome<()> {
@@ -188,7 +194,7 @@ mod tests {
     fn a_real_keyring_keeps_a_key() {
         let address = Address::read("https://anvillm-test.example/v1").unwrap();
         let (old, new) = (Key::read("old-1").unwrap(), Key::read("new-2").unwrap());
-        let open = || Keyring::open().expect("there is no keyring");
+        let open = || Keyring::open().expect("the keyring failed").expect("there is no keyring");
         open().save(&address, &old).unwrap();
         open().save(&address, &new).unwrap();
         assert!(open().has(&address));

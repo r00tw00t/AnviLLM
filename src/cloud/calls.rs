@@ -153,9 +153,18 @@ fn write_value(out: &mut String, key: &str, value: &Value) {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     };
-    // A text with the same tags inside can't end the value early when it is written as JSON.
-    if text.contains("</parameter>") || text.ends_with('\r') {
-        let json = Value::from(text).to_string().replace('<', "\\u003c");
+    // A text that looks like JSON must be sent as a JSON text, so its type stays a text.
+    let encoded = match value {
+        Value::String(text) => text.contains("</parameter>") || text.ends_with('\r') || serde_json::from_str::<Value>(text).is_ok(),
+        _ => text.contains("</parameter>") || text.ends_with('\r'),
+    };
+    if encoded {
+        // A string is encoded as a JSON string; another value stays its own JSON.
+        let json = match value {
+            Value::String(_) => Value::from(text).to_string(),
+            other => other.to_string(),
+        };
+        let json = json.replace('<', "\\u003c");
         *out += &format!("<parameter={key}{JSON_VALUE}>\n{json}\n</parameter>\n");
     } else {
         *out += &format!("<parameter={key}>\n{text}\n</parameter>\n");

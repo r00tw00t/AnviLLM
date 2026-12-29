@@ -18,17 +18,28 @@ fn here() -> MutexGuard<'static, HashMap<String, Key>> {
 }
 
 /// Tests must never touch the user's own.
-fn keyring() -> Option<Keyring> {
-    if cfg!(test) || REFUSED.load(Ordering::Relaxed) { None } else { Keyring::open() }
+fn keyring() -> Result<Option<Keyring>, Trouble> {
+    if cfg!(test) || REFUSED.load(Ordering::Relaxed) {
+        Ok(None)
+    } else {
+        Keyring::open()
+    }
+}
+
+fn why(trouble: Trouble) -> String {
+    match trouble {
+        Trouble::Locked => "the keyring is locked".to_owned(),
+        Trouble::Broken => "the keyring did not read the key".to_owned(),
+    }
 }
 
 /// What the form says about it, or `None` when a key is lost with the window.
 pub fn keeper() -> Option<&'static str> {
-    keyring().map(|_| "the keyring")
+    keyring().ok().flatten().map(|_| "the keyring")
 }
 
 pub fn save(owner: &dyn Owner, key: &Key) -> Result<(), String> {
-    if let Some(keyring) = keyring() {
+    if let Some(keyring) = keyring().ok().flatten() {
         return match keyring.save(owner, key) {
             Ok(()) => {
                 here().remove(&name(owner));
@@ -47,18 +58,27 @@ pub fn save(owner: &dyn Owner, key: &Key) -> Result<(), String> {
 
 /// May ask the user to unlock the keyring, and waits for that.
 pub fn load(owner: &dyn Owner) -> Option<Key> {
+    try_load(owner).ok().flatten()
+}
+
+/// Reads the key and says why when the store could not be read.
+pub fn try_load(owner: &dyn Owner) -> Result<Option<Key>, String> {
     let kept = here().get(&name(owner)).cloned();
-    kept.or_else(|| Keyring::load(&keyring()?, owner).ok()?)
+    if kept.is_some() {
+        return Ok(kept);
+    }
+    let Some(keyring) = keyring().map_err(why)? else { return Ok(None) };
+    keyring.load(owner).map_err(why)
 }
 
 /// Never asks the user anything.
 pub fn has(owner: &dyn Owner) -> bool {
-    here().contains_key(&name(owner)) || keyring().is_some_and(|keyring| keyring.has(owner))
+    here().contains_key(&name(owner)) || keyring().ok().flatten().is_some_and(|keyring| keyring.has(owner))
 }
 
 pub fn forget(owner: &dyn Owner) {
     here().remove(&name(owner));
-    if let Some(keyring) = keyring() {
+    if let Some(keyring) = keyring().ok().flatten() {
         let _ = keyring.forget(owner);
     }
 }
@@ -66,7 +86,7 @@ pub fn forget(owner: &dyn Owner) {
 /// Every key that AnviLLM has saved, also of a service that is no longer in its list. Says what went wrong.
 pub fn forget_all() -> Result<(), String> {
     here().clear();
-    keyring().map_or(Ok(()), |keyring| keyring.forget_all()).map_err(|trouble| match trouble {
+    keyring().ok().flatten().map_or(Ok(()), |keyring| keyring.forget_all()).map_err(|trouble| match trouble {
         Trouble::Locked => "the keyring is locked".to_owned(),
         Trouble::Broken => "the keyring did not delete them".to_owned(),
     })

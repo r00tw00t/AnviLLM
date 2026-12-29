@@ -56,8 +56,7 @@ pub fn job(call: &Call) -> Result<impl FnOnce() -> Result<String, String> + Send
             false => format!("There is no skill {name}. These are there: {}.", names.join(", ")),
         }
     })?;
-    let from = call.get("offset").map(str::trim).filter(|from| !from.is_empty()).map_or(Ok(1), str::parse::<usize>);
-    let from = from.map_err(|_| "offset must be a whole number.")?.max(1);
+    let from = call.get("offset").map(str::trim).filter(|from| !from.is_empty()).unwrap_or("1").to_owned();
     let file = call.get("file").map(str::to_owned);
-    Ok(move || read::part(&place, file.as_deref(), from))
+    Ok(move || read::part(&place, file.as_deref(), &from))
 }

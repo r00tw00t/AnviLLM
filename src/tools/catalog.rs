@@ -216,7 +216,7 @@ pub const TOOLS: &[Tool] = &[
         parameters: &[
             needs("name", "One of the names below the word Skills"),
             may("file", "Another file of the skill, when its instructions name one"),
-            may("offset", "First line, from 1").as_a(Kind::Number),
+            may("offset", "First line, from 1, or line:letter"),
         ],
     },
 ];

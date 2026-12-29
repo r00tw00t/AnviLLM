@@ -9,7 +9,7 @@ use crate::tools::hidden::is_hidden;
 const HEAD: usize = 10_000;
 const TAIL: usize = 5_000;
 
-pub fn read(result: &Value) -> Result<String, String> {
+pub fn read(result: &Value, clean: impl Fn(String) -> String) -> Result<String, String> {
     match result["resultType"].as_str() {
         None | Some("complete") => {}
         Some("input_required") => return Err("It wants to ask the user something first, and AnviLLM can't do that.".to_owned()),
@@ -23,7 +23,8 @@ pub fn read(result: &Value) -> Result<String, String> {
             other => other.to_string(),
         };
     }
-    let text = shorten(&visible(&text));
+    // Secrets go before the cut, so a value cannot stay half-written in the kept text.
+    let text = shorten(&clean(visible(&text)));
     if result["isError"] == true { Err(text) } else { Ok(text) }
 }
 
@@ -81,11 +82,16 @@ mod tests {
             { "type": "resource", "resource": { "uri": "file:///a", "text": "inside" } },
             { "type": "new one" },
         ]);
-        let text = read(&json!({ "content": content })).unwrap();
+        let same = |text: String| text;
+        let text = read(&json!({ "content": content }), same).unwrap();
         assert!(text.starts_with("red!\n[A picture, image/png") && text.ends_with("]\ninside"), "{text}");
-        assert_eq!(read(&json!({ "content": [{ "type": "text", "text": "no" }], "isError": true })), Err("no".to_owned()));
-        assert_eq!(read(&json!({ "content": [], "structuredContent": { "a": 1 } })).unwrap(), r#"{"a":1}"#);
-        assert!(read(&json!({ "resultType": "input_required" })).is_err() && read(&json!(5)).is_ok());
+        assert_eq!(read(&json!({ "content": [{ "type": "text", "text": "no" }], "isError": true }), same), Err("no".to_owned()));
+        assert_eq!(read(&json!({ "content": [], "structuredContent": { "a": 1 } }), same).unwrap(), r#"{"a":1}"#);
+        assert!(read(&json!({ "resultType": "input_required" }), same).is_err() && read(&json!(5), same).is_ok());
+        let crossing = format!("{}SECRETVALUE{}", "x".repeat(HEAD - 4), "y".repeat(TAIL + 100));
+        let body = json!({ "content": [{ "type": "text", "text": crossing }] });
+        let redacted = read(&body, |text| text.replace("SECRETVALUE", "[TOKEN]")).unwrap();
+        assert!(!redacted.contains("SECR") && !redacted.contains("VALU"), "{redacted}");
     }
 
     #[test]

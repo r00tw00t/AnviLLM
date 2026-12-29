@@ -24,6 +24,9 @@ pub struct Rest {
     pages: Option<(usize, usize)>,
     /// Of the whole file, guessed from its letters.
     tokens: usize,
+    /// The file goes on, but the text of it could not be read.
+    #[serde(default)]
+    limited: bool,
 }
 
 impl File {
@@ -43,6 +46,7 @@ impl File {
             lines,
             pages: document.pages.map(|pages| (text.lines().filter_map(outline::page_in).last().unwrap_or(1), pages)),
             tokens,
+            limited: document.more,
         });
         Self { name, text, cut, rest, ..Self::default() }
     }
@@ -55,7 +59,8 @@ impl File {
             _ => format!("pages 1 to {here} of {pages}"),
         });
         let tokens = thousands(rest.tokens);
-        Some(format!("{} has about {tokens} tokens. The message includes {part}, and the model can read the rest", self.name))
+        let tail = if rest.limited { "only part of the file could be read" } else { "the model can read the rest" };
+        Some(format!("{} has about {tokens} tokens. The message includes {part}, and {tail}", self.name))
     }
 }
 
@@ -69,15 +74,23 @@ impl Rest {
     }
 
     pub(super) fn for_model(&self) -> String {
-        let Self { here, lines, tokens, .. } = self;
+        let Self { here, lines, tokens, limited, .. } = self;
         let pages = self.pages.map_or(String::new(), |(here, pages)| format!(", up to page {here} of {pages}"));
         let path = lent::name(&self.path);
-        format!(
-            "\n[This is only the beginning: lines 1 to {here} of {lines}{pages}. All of it has about {tokens} tokens. Read on \
-             only as far as you need: read_file with path {path} and offset {}. get_file_outline shows on which line each \
-             page or heading begins, and search_file finds words in it.]",
-            here + 1
-        )
+        let all = if *limited {
+            format!("The text read so far has about {tokens} tokens, and the rest of the file could not be read.")
+        } else {
+            format!("All of it has about {tokens} tokens.")
+        };
+        let go_on = if here < lines {
+            format!(
+                " Read on only as far as you need: read_file with path {path} and offset {}. get_file_outline shows on which line each page or heading begins, and search_file finds words in it.",
+                here + 1
+            )
+        } else {
+            String::new()
+        };
+        format!("\n[This is only the beginning: lines 1 to {here} of {lines}{pages}. {all}{go_on}]")
     }
 }
 

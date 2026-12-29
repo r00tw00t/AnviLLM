@@ -152,7 +152,10 @@ fn a_long_text_comes_in_parts() {
     assert!(second.starts_with(&format!("This is line {next}\n")));
     assert!(ask(&[("name", "long"), ("offset", "99999")]).is_err());
     assert!(ask(&[("name", "long"), ("offset", "x")]).is_err());
-    assert_eq!(ask(&[("name", "long"), ("file", "one-line.js")]).unwrap().chars().count(), 24_000);
+    let line = ask(&[("name", "long"), ("file", "one-line.js")]).unwrap();
+    assert!(line.starts_with(&"å".repeat(24_000)) && line.contains("Go on with offset 1:24001"), "{}", &line[line.len() - 60..]);
+    let rest = ask(&[("name", "long"), ("file", "one-line.js"), ("offset", "1:24001")]).unwrap();
+    assert!(rest.starts_with(&"å".repeat(24_000)) && rest.contains("Go on with offset 1:48001"), "{}", &rest[rest.len() - 60..]);
     assert!(skills.for_message("long").unwrap().unwrap().cut);
 }
 

@@ -30,8 +30,33 @@ pub fn lend(mut paths: Vec<PathBuf>) {
 /// What the model calls it.
 pub fn name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let name: String = name.chars().map(|letter| if super::hidden::is_hidden(letter) || "<>\"".contains(letter) { '_' } else { letter }).collect();
-    format!("{FOLDER}{name}")
+    let alias = format!("{FOLDER}{}", printable(&name));
+    if super::path::problem(&alias).is_none() {
+        return alias;
+    }
+    // Device names, short names and the like: escape every byte so it passes as an ordinary name.
+    let fallback: String = name.bytes().map(|byte| format!("%{byte:02X}")).collect();
+    format!("{FOLDER}{fallback}")
+}
+
+fn printable(name: &str) -> String {
+    let mut out = String::new();
+    for letter in name.chars() {
+        let bad = super::hidden::is_hidden(letter) || letter.is_control() || "<>\"|?*:%~\\/".contains(letter);
+        if bad {
+            let mut bytes = [0_u8; 4];
+            for byte in letter.encode_utf8(&mut bytes).bytes() {
+                out += &format!("%{byte:02X}");
+            }
+        } else {
+            out.push(letter);
+        }
+    }
+    while out.ends_with(['.', ' ']) {
+        let last = out.pop().unwrap_or_default();
+        out += &format!("%{:02X}", last as u32);
+    }
+    out
 }
 
 /// `None` when the name is of no such document.
@@ -61,5 +86,17 @@ mod tests {
         }
         lend(Vec::new());
         assert_eq!(find("added/one.pdf"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_alias_passes_the_path_check_for_odd_names() {
+        for path in ["/a/report:2026.pdf", "/a/x\\y.pdf", "/a/con.txt", "/a/name. "] {
+            let alias = name(Path::new(path));
+            assert!(super::super::path::problem(&alias).is_none(), "{path} -> {alias}");
+            lend(vec![PathBuf::from(path)]);
+            assert_eq!(find(&alias), Some(Ok(PathBuf::from(path))));
+        }
+        lend(Vec::new());
     }
 }

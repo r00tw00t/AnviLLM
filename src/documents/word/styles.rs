@@ -31,8 +31,20 @@ impl Styles {
     pub fn read(text: &str) -> Self {
         let mut styles = HashMap::new();
         let mut open: Option<(String, Style)> = None;
+        let mut skipped = 0;
         for event in Reader::new(text) {
+            if skipped > 0 {
+                match event {
+                    Event::Open { empty: false, .. } => skipped += 1,
+                    Event::Close(_) => skipped -= 1,
+                    _ => {}
+                }
+                continue;
+            }
             match event {
+                Event::Open { name, empty: false, .. } if ["pPrChange", "rPrChange", "tblPrChange", "trPrChange", "tcPrChange", "sectPrChange"].contains(&name) => {
+                    skipped = 1;
+                }
                 Event::Open { name: "style", attributes, empty: false } => {
                     let id = attribute(attributes, "styleId").unwrap_or_default().into_owned();
                     open = Some((id, Style::default()));
@@ -43,7 +55,9 @@ impl Styles {
                     match name {
                         "name" => style.heading = style.heading.or(heading_named(&value)),
                         "basedOn" => style.based_on = Some(value.into_owned()),
-                        "outlineLvl" => style.heading = outline(&value).or(style.heading),
+                        "outlineLvl" => if let Some(level) = outline(&value) {
+                            style.heading = Some(level);
+                        },
                         "numId" => style.list = Some(value.into_owned()),
                         "ilvl" => style.level = value.parse().ok(),
                         _ => {}
@@ -66,6 +80,7 @@ impl Styles {
             look.list = look.list.or_else(|| style.list.clone());
             next = style.based_on.as_deref();
         }
+        look.heading = look.heading.filter(|level| *level > 0);
         look
     }
 }
@@ -79,7 +94,11 @@ fn heading_named(name: &str) -> Option<usize> {
     }
 }
 
-/// Word counts from 0, and 9 is plain text.
+/// Word counts from 0, and 9 is plain text (`Some(0)` says so against an inherited heading).
 pub fn outline(value: &str) -> Option<usize> {
-    value.parse::<usize>().ok().filter(|level| *level < 9).map(|level| level + 1)
+    match value.parse::<usize>().ok()? {
+        level @ 0..=8 => Some(level + 1),
+        9 => Some(0),
+        _ => None,
+    }
 }

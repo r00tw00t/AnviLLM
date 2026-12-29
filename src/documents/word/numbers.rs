@@ -12,6 +12,7 @@ struct Level {
     /// Such as `%1.%2`.
     text: String,
     start: u32,
+    restart: Option<u32>,
 }
 
 type Levels = [Level; LEVELS];
@@ -22,6 +23,8 @@ struct List {
     /// A list that starts anew counts by itself.
     own: bool,
     starts: HashMap<usize, u32>,
+    /// Level properties that this list changes.
+    levels: HashMap<usize, Level>,
 }
 
 #[derive(Default)]
@@ -48,12 +51,12 @@ impl Numbers {
                 "abstractNum" => {
                     let id = attribute(attributes, "abstractNumId").unwrap_or_default().into_owned();
                     numbers.patterns.insert(id.clone(), Levels::default());
-                    pattern = Some(id);
+                    (pattern, at) = (Some(id), 0);
                 }
                 "num" => {
                     let id = attribute(attributes, "numId").unwrap_or_default().into_owned();
                     numbers.lists.insert(id.clone(), List::default());
-                    (pattern, list) = (None, Some(id));
+                    (pattern, list, at) = (None, Some(id), 0);
                 }
                 "lvl" | "lvlOverride" => at = attribute(attributes, "ilvl").and_then(|level| level.parse().ok()).unwrap_or(LEVELS),
                 "abstractNumId" | "startOverride" => {
@@ -65,13 +68,17 @@ impl Numbers {
                         list.starts.insert(at, start);
                     }
                 }
-                "start" | "numFmt" | "lvlText" => {
-                    let levels = pattern.as_ref().and_then(|id| numbers.patterns.get_mut(id));
-                    let Some(level) = levels.and_then(|levels| levels.get_mut(at)) else { continue };
-                    match name {
-                        "start" => level.start = value().parse().unwrap_or(1),
-                        "numFmt" => level.format = value().into_owned(),
-                        _ => level.text = value().into_owned(),
+                "start" | "numFmt" | "lvlText" | "lvlRestart" => {
+                    let text = value().into_owned();
+                    if let Some(level) = pattern.as_ref().and_then(|id| numbers.patterns.get_mut(id)).and_then(|levels| levels.get_mut(at)) {
+                        set(level, name, &text);
+                    } else if let Some(id) = list.as_ref() {
+                        if let Some(list) = numbers.lists.get_mut(id) {
+                            if name == "start" {
+                                list.own = true;
+                            }
+                            set(list.levels.entry(at).or_default(), name, &text);
+                        }
                     }
                 }
                 _ => {}
@@ -84,22 +91,47 @@ impl Numbers {
     pub fn next(&mut self, id: &str, level: usize) -> Option<String> {
         let list = self.lists.get(id)?;
         let levels = self.patterns.get(&list.pattern)?;
-        let this = levels.get(level)?;
+        let base = levels.get(level)?;
+        let over = list.levels.get(&level);
+        let format = over.map(|one| one.format.as_str()).filter(|format| !format.is_empty()).unwrap_or(&base.format);
+        let text = over.map(|one| one.text.as_str()).filter(|text| !text.is_empty()).unwrap_or(&base.text);
         let counts = self.counts.entry(if list.own { format!("own {id}") } else { list.pattern.clone() }).or_default();
-        let start = |at: usize| list.starts.get(&at).copied().unwrap_or(levels[at].start);
+        let start = |at: usize| {
+            if let Some(&start) = list.starts.get(&at) {
+                return start;
+            }
+            let over = list.levels.get(&at);
+            over.map(|one| one.start).filter(|start| *start > 0).unwrap_or(levels[at].start)
+        };
         let count = counts[level].map_or(start(level), |count| count.saturating_add(1));
         counts[level] = Some(count);
-        counts[level + 1..].fill(None);
-        match this.format.as_str() {
+        for deeper in level + 1..LEVELS {
+            let rule = list.levels.get(&deeper).and_then(|one| one.restart).or(levels[deeper].restart);
+            if rule.map_or(true, |number| number != 0 && (level as u32) < number) {
+                counts[deeper] = None;
+            }
+        }
+        match format {
             "bullet" => return Some("-".to_owned()),
             "none" => return None,
             _ => {}
         }
-        let mut text = this.text.clone();
+        let mut text = text.to_owned();
         for at in 0..=level {
-            text = text.replace(&format!("%{}", at + 1), &written(counts[at].unwrap_or(start(at)), &levels[at].format));
+            let sign = list.levels.get(&at).map(|one| one.format.as_str()).filter(|format| !format.is_empty()).unwrap_or(&levels[at].format);
+            text = text.replace(&format!("%{}", at + 1), &written(counts[at].unwrap_or(start(at)), sign));
         }
         Some(text.trim().to_owned()).filter(|text| !text.is_empty())
+    }
+}
+
+fn set(level: &mut Level, name: &str, value: &str) {
+    match name {
+        "start" => level.start = value.parse().unwrap_or(1),
+        "numFmt" => level.format = value.to_owned(),
+        "lvlText" => level.text = value.to_owned(),
+        "lvlRestart" => level.restart = value.parse().ok(),
+        _ => {}
     }
 }
 
@@ -137,4 +169,29 @@ fn roman(count: u32) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbering(override_xml: &str) -> String {
+        format!(
+            r#"<w:numbering><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="label-%1"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0">{override_xml}</w:lvl></w:lvlOverride></w:num></w:numbering>"#
+        )
+    }
+
+    #[test]
+    fn a_list_override_keeps_only_the_fields_it_changes() {
+        let numbers = Numbers::read(&numbering(r#"<w:numFmt w:val="decimal"/>"#));
+        let level = numbers.lists["1"].levels.get(&0).unwrap();
+        assert_eq!(level.format, "decimal");
+        assert!(level.text.is_empty() && level.start == 0 && level.restart.is_none(), "inherited fields are not copied");
+    }
+
+    #[test]
+    fn a_list_override_uses_the_inherited_label() {
+        let mut numbers = Numbers::read(&numbering(r#"<w:numFmt w:val="decimal"/>"#));
+        assert_eq!(numbers.next("1", 0).as_deref(), Some("label-1"));
+    }
 }

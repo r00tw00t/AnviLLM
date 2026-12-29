@@ -72,21 +72,26 @@ pub struct Found {
     pub text: String,
 }
 
+/// A document that is new or changed, waiting to be read outside the lock.
+pub struct Waiting {
+    pub path: PathBuf,
+    pub name: String,
+    stamp: Stamp,
+}
+
 #[derive(Default)]
 pub struct Library {
     sources: HashMap<PathBuf, Source>,
 }
 
 impl Library {
-    /// Read what is new or changed in the folder, and forget what is gone. `chat` gives the
-    /// title and text of a saved chat. New PDF and Word files are only read when there is `time` for them.
-    /// Gives how many are left for later.
-    pub fn refresh(&mut self, notes: &Path, chats: &[PathBuf], time: bool, chat: impl Fn(&Path) -> Option<(String, String)>) -> usize {
+    /// Read the text files and chats, and give back the documents that are new or changed.
+    pub fn awaiting(&mut self, notes: &Path, chats: &[PathBuf], chat: impl Fn(&Path) -> Option<(String, String)>) -> Vec<Waiting> {
         let mut files = Vec::new();
         list(notes, 0, &mut files);
         let known: HashSet<&PathBuf> = files.iter().chain(chats).collect();
         self.sources.retain(|path, _| known.contains(path));
-        let (mut documents, mut left) = (0, 0);
+        let (mut documents, mut waiting) = (0, Vec::new());
         for path in &files {
             let name = path.strip_prefix(notes).unwrap_or(path).to_string_lossy().replace('\\', "/");
             if is_document(path) {
@@ -94,11 +99,9 @@ impl Library {
                 if documents > MOST_DOCUMENTS {
                     continue;
                 }
-                if !time {
-                    left += usize::from(!self.knows(path));
-                    continue;
+                if !self.knows(path) {
+                    waiting.extend(stamp(path).map(|stamp| Waiting { path: path.clone(), name, stamp }));
                 }
-                self.read(path, u64::MAX, || Some((name, documents::read(path, &NEVER).ok()?.text)));
                 continue;
             }
             self.read(path, MOST_BYTES, || Some((name, crate::encoding::decode(std::fs::read(path).ok()?)?)));
@@ -106,7 +109,23 @@ impl Library {
         for path in chats {
             self.read(path, MOST_BYTES, || chat(path).map(|(title, text)| (format!("Chat “{title}”"), text)));
         }
-        left
+        waiting
+    }
+
+    /// Read what is new or changed. New PDF and Word files are only read when there is `time` for them. Gives how many are left.
+    pub fn refresh(&mut self, notes: &Path, chats: &[PathBuf], time: bool, chat: impl Fn(&Path) -> Option<(String, String)>) -> usize {
+        let waiting = self.awaiting(notes, chats, chat);
+        if !time { return waiting.len(); }
+        for Waiting { path, name, .. } in waiting {
+            self.read(&path, u64::MAX, || Some((name, documents::read(&path, &NEVER).ok()?.text)));
+        }
+        0
+    }
+
+    /// Puts a document in, if it did not change while it was being read outside the lock.
+    pub fn store_document(&mut self, waiting: Waiting, text: Option<String>) {
+        if stamp(&waiting.path) != Some(waiting.stamp) { return; }
+        self.put(&waiting.path, waiting.name, waiting.stamp, text.unwrap_or_default());
     }
 
     fn knows(&self, path: &Path) -> bool {
@@ -124,7 +143,11 @@ impl Library {
             true => text().unwrap_or_default(),
             false => Default::default(),
         };
-        let (pieces, words) = cut(&text);
+        self.put(path, name, stamp, text);
+    }
+
+    fn put(&mut self, path: &Path, name: String, stamp: Stamp, text: String) {
+        let (pieces, words) = cut(&text, |line| is_document(path) && page_in(line).is_some());
         let starts = text.lines().enumerate().filter(|_| is_document(path));
         let pages = starts.filter_map(|(at, line)| Some((at + 1, page_in(line)?))).collect();
         self.sources.insert(path.to_owned(), Source { name, stamp, pieces, pages, words });
@@ -215,9 +238,8 @@ fn list(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// Cut a text into pieces, at an empty line if there is one in the second half of a piece. Also
-/// gives the words of all pieces.
-fn cut(text: &str) -> (Vec<Piece>, HashMap<String, Vec<Place>>) {
+/// Cut into pieces, at an empty line in the second half and before a boundary. Also gives the words.
+fn cut(text: &str, break_at: impl Fn(&str) -> bool) -> (Vec<Piece>, HashMap<String, Vec<Place>>) {
     let lines: Vec<(usize, &str)> = text.lines().enumerate().flat_map(|(at, line)| parts(line).map(move |part| (at + 1, part))).collect();
     let mut pieces = Vec::new();
     let mut places: HashMap<String, Vec<Place>> = HashMap::new();
@@ -226,6 +248,7 @@ fn cut(text: &str) -> (Vec<Piece>, HashMap<String, Vec<Place>>) {
         let mut end = start;
         let mut length = 0;
         while end < lines.len() && (end == start || length + lines[end].1.len() < PIECE) {
+            if end > start && break_at(lines[end].1) { break; }
             length += lines[end].1.len() + 1;
             end += 1;
             if length > PIECE / 2 && lines.get(end).is_some_and(|(_, line)| line.trim().is_empty()) {

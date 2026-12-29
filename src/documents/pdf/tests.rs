@@ -65,9 +65,23 @@ fn a_form_field_and_a_drawing_in_a_drawing_are_read() {
 }
 
 #[test]
+fn a_timeout_without_text_is_named() {
+    assert!(no_text(false, true).contains("took too long"));
+    assert!(no_text(true, false).contains("too deeply nested"));
+    assert!(no_text(false, false).contains("only pictures of pages"));
+}
+
+#[test]
 fn a_file_without_readable_text_says_why() {
     let scanned = read(file(&["0 0 600 800 re f"], "", &[])).unwrap_err();
     assert!(scanned.contains("only pictures of pages"), "{scanned}");
+    let forms: Vec<String> = (0..10).map(|at| {
+        let (child, stream) = if at == 9 { (String::new(), "") } else { (format!("/Resources<</XObject<</X {} 0 R>>>>", 11 + at), "/X Do") };
+        format!("<</Type/XObject/Subtype/Form/BBox[0 0 600 800]{child}/Length {}>>stream\n{stream}\nendstream", stream.len())
+    }).collect::<Vec<_>>();
+    let refs: Vec<&str> = forms.iter().map(String::as_str).collect();
+    let deep = read(file(&["/X Do"], "/Resources<</XObject<</X 10 0 R>>>>", &refs)).unwrap_err();
+    assert!(deep.contains("too deeply nested"), "{deep}");
     let nameless = "<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>]>>";
     let unknown = read(file(&["BT /F 12 Tf 50 700 Td <000100020003> Tj ET"], "/Resources<</Font<</F 10 0 R>>>>", &[nameless])).unwrap_err();
     assert!(unknown.contains("fonts don't say"), "{unknown}");

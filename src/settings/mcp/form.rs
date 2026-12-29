@@ -2,17 +2,18 @@
 
 use slint::{ComponentHandle, SharedString};
 
-use super::{ask, change};
+use super::values::{forget_old, keep_values, put_back};
+use super::{ask, change, show};
 use crate::app::Shared;
 use crate::connecting::{on, Handles};
-use crate::mcp::{clean_name, command_line, paste, secrets, Server};
+use crate::mcp::{command_line, paste, secrets, Server};
 use crate::{AppWindow, McpForm, McpSettings};
 
 /// Stands for a value that was saved before. It is never shown again.
-const SAVED: &str = "(saved)";
+pub(super) const SAVED: &str = "(saved)";
 
 /// Name and value of each line of the environment.
-type Values = Vec<(String, String)>;
+pub(super) type Values = Vec<(String, String)>;
 
 pub fn connect(to: &Handles) {
     on!(to.McpSettings.on_edit, |ui, app, timers, at| open(&ui, &app, usize::try_from(at).ok()));
@@ -25,9 +26,24 @@ pub fn connect(to: &Handles) {
     });
     on!(to.McpForm.on_delete, |ui, app, timers| {
         if let Some(at) = place(&ui, &app) {
-            change(&ui, &app, |app| app.mcp.remove(at));
-            // The numbers of the others have changed.
-            ui.global::<McpSettings>().set_open(-1);
+            let gone = app.borrow().mcp.servers.get(at).cloned();
+            let before = app.borrow().mcp.snapshot();
+            if change(&ui, &app, |app| {
+                app.mcp.take(at);
+            })
+            .is_ok()
+            {
+                if let Some(server) = gone {
+                    for name in &server.values {
+                        secrets::forget(&server.name, name);
+                    }
+                }
+                // The numbers of the others have changed.
+                ui.global::<McpSettings>().set_open(-1);
+            } else {
+                app.borrow_mut().mcp.restore(before);
+                show(&ui, &app);
+            }
         }
         close(&ui);
     });
@@ -104,10 +120,26 @@ fn written(ui: &AppWindow) -> Result<Vec<paste::Found>, String> {
         return Err("Enter the command first".to_owned());
     }
     let command = words.remove(0);
+    let field = form.get_values();
+    let imported = found.as_ref().and_then(|found| found.first());
     let mut server = Server::new(&form.get_name(), &command, words);
-    // It has no field of its own.
-    server.folder = found.and_then(|found| found.into_iter().next()?.0.folder);
-    Ok(vec![(server, read_values(&form.get_values())?)])
+    // They have no fields of their own.
+    if let Some((old, _)) = imported {
+        server.folder.clone_from(&old.folder);
+        server.on = old.on;
+    }
+    Ok(vec![(server, preserved_values(imported, field.as_str())?)])
+}
+
+/// Imported values stay exact while their field is untouched; typed ones are trimmed.
+pub(super) fn preserved_values(imported: Option<&paste::Found>, field: &str) -> Result<Values, String> {
+    if let Some((_, values)) = imported {
+        let shown = values.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("\n");
+        if shown == field {
+            return Ok(values.clone());
+        }
+    }
+    read_values(field)
 }
 
 pub(super) fn read_values(text: &str) -> Result<Values, String> {
@@ -141,50 +173,56 @@ fn save(ui: &AppWindow, app: &Shared) -> Result<(), String> {
         }
     }
     let old = at.map(|at| app.borrow().mcp.servers[at].clone());
-    let mut new = Vec::new();
+    let mut kept = Vec::new();
     for (server, values) in found {
-        new.push(keep_values(server, &values, old.as_ref())?);
-    }
-    // Only what really changed has to start again.
-    let same = old.as_ref().is_some_and(|old| old.starts_like(&new[0]) && old.name == new[0].name && !read_values(&ui.global::<McpForm>().get_values()).is_ok_and(|values| values.iter().any(|(_, value)| value != SAVED)));
-    let first = at.unwrap_or(app.borrow().mcp.servers.len());
-    let count = new.len();
-    if !same {
-        change(ui, app, |app| new.into_iter().for_each(|server| app.mcp.put(at, server)));
-        for at in first..first + count {
-            if app.borrow().mcp.servers[at].on {
-                ask(ui, app, at);
+        match keep_values(server, &values, old.as_ref()) {
+            Ok(one) => kept.push(one),
+            Err(problem) => {
+                for one in &kept {
+                    put_back(&one.server.name, &one.before);
+                }
+                return Err(problem);
             }
         }
     }
+    // Only what really changed has to start again.
+    let same = old.as_ref().is_some_and(|old| {
+        kept.len() == 1
+            && old.name == kept[0].server.name
+            && old.starts_like(&kept[0].server)
+            && !read_values(&ui.global::<McpForm>().get_values()).is_ok_and(|values| values.iter().any(|(_, value)| value != SAVED))
+    });
+    if !same {
+        let servers: Vec<Server> = kept.iter().map(|one| one.server.clone()).collect();
+        let ask_names: Vec<String> = servers.iter().filter(|server| server.on).map(|server| server.name.clone()).collect();
+        let before = app.borrow().mcp.snapshot();
+        let changed = change(ui, app, move |app| {
+            let mut servers = servers.into_iter();
+            if let Some(first) = servers.next() {
+                app.mcp.put(at, first);
+                for server in servers {
+                    app.mcp.put(None, server);
+                }
+            }
+        });
+        if let Err(problem) = changed {
+            // The old values go back before the routes are published again, and the form keeps what was typed.
+            for one in &kept {
+                put_back(&one.server.name, &one.before);
+            }
+            app.borrow_mut().mcp.restore(before);
+            show(ui, app);
+            return Err(problem);
+        }
+        // Only after the list is saved are the old values forgotten.
+        forget_old(&kept);
+        for name in ask_names {
+            let at = app.borrow().mcp.servers.iter().position(|server| server.name == name);
+            if let Some(at) = at { ask(ui, app, at); }
+        }
+    } else {
+        forget_old(&kept);
+    }
     close(ui);
     Ok(())
-}
-
-/// Puts the values in their store, and takes over what the form doesn't show.
-fn keep_values(mut server: Server, values: &Values, old: Option<&Server>) -> Result<Server, String> {
-    server.name = clean_name(&server.name);
-    if let Some(old) = old {
-        server.on = old.on;
-        server.folder.clone_from(&old.folder);
-        server.left_out.clone_from(&old.left_out);
-        server.tools.clone_from(&old.tools);
-    }
-    for (name, value) in values {
-        let known = old.filter(|old| value == SAVED && old.values.contains(name));
-        match known {
-            Some(old) if old.name == server.name => {}
-            // It has another name now, and its values go with it.
-            Some(old) => secrets::save(&server.name, name, &secrets::load(&old.name, name).ok_or_else(|| format!("Enter {name} again"))?)?,
-            None => secrets::save(&server.name, name, value)?,
-        }
-        server.values.push(name.clone());
-    }
-    for name in old.into_iter().flat_map(|old| &old.values) {
-        let old = &old.expect("it has values").name;
-        if *old != server.name || !server.values.contains(name) {
-            secrets::forget(old, name);
-        }
-    }
-    Ok(server)
 }

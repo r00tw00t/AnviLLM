@@ -40,8 +40,9 @@ pub fn instructions(skill: &Path) -> Result<String, String> {
     Ok(format!("{body}{}", beside(skill)))
 }
 
-/// What the model gets when it asks. `from` is a line, from 1.
-pub fn part(skill: &Path, file: Option<&str>, from: usize) -> Result<String, String> {
+/// What the model gets when it asks. `from` is a line, from 1, or line:letter.
+pub fn part(skill: &Path, file: Option<&str>, from: &str) -> Result<String, String> {
+    let (first_line, first_letter) = offset(from)?;
     let file = file.map(str::trim).filter(|file| !file.is_empty() && *file != FILE);
     let text = match file {
         Some(file) => whole(skill, file)?,
@@ -51,24 +52,56 @@ pub fn part(skill: &Path, file: Option<&str>, from: usize) -> Result<String, Str
         return Ok("The file is empty.".to_owned());
     }
     let lines: Vec<_> = text.lines().collect();
-    if from > lines.len() {
+    if first_line > lines.len() {
         return Err(format!("It has only {} lines.", lines.len()));
     }
-    let mut out = String::new();
-    let mut last = from - 1;
-    for line in &lines[from - 1..] {
-        if !out.is_empty() && out.len() + line.len() > MOST_LETTERS {
+    let (mut out, mut used) = (String::new(), 0);
+    let (mut number, mut col, mut last, mut next) = (first_line, first_letter - 1, first_line, None);
+    while let Some(line) = lines.get(number - 1) {
+        let letters: Vec<char> = line.chars().collect();
+        if col > letters.len() {
+            return Err(format!("Line {number} has only {} letters.", letters.len()));
+        }
+        let rest = &letters[col..];
+        let room = MOST_LETTERS.saturating_sub(used);
+        if rest.len() + 1 > room {
+            if out.is_empty() {
+                let take = rest.len().min(room);
+                out.extend(rest[..take].iter());
+                last = number;
+                if take < rest.len() {
+                    next = Some((number, col + take + 1));
+                } else if number < lines.len() {
+                    next = Some((number + 1, 1));
+                }
+                break;
+            }
+            next = Some((number, 1));
             break;
         }
-        // One line alone can be a whole file, such as a small script without line breaks.
-        out.extend(line.chars().take(MOST_LETTERS));
+        out.extend(rest.iter());
+        used += rest.len() + 1;
+        last = number;
         out.push('\n');
-        last += 1;
+        number += 1;
+        col = 0;
     }
-    if last < lines.len() {
-        out += &format!("[Lines {from} to {last} of {}. Go on with offset {}.]", lines.len(), last + 1);
+    if let Some((line, letter)) = next {
+        let at = if letter == 1 { format!("{line}") } else { format!("{line}:{letter}") };
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out += &format!("[Lines {first_line} to {last} of {}. Go on with offset {at}.]", lines.len());
     }
     Ok(out.trim_end().to_owned())
+}
+
+fn offset(text: &str) -> Result<(usize, usize), String> {
+    let (line, letter) = text.trim().split_once(':').unwrap_or((text.trim(), "1"));
+    let bad = || "offset must be a whole number.".to_owned();
+    let line = line.trim().parse::<usize>().map_err(|_| bad())?.max(1);
+    let letter = letter.trim().parse::<usize>().map_err(|_| bad())?.max(1);
+    Ok((line, letter))
 }
 
 /// The other files, so that the model knows what more it can read.

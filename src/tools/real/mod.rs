@@ -68,6 +68,8 @@ pub struct RealRunner {
     copies: Option<PathBuf>,
     /// The last change of this answer to each file.
     changed: HashMap<String, Undo>,
+    /// The tool name and route the user was asked about for an MCP call.
+    asked_route: Option<(String, mcp::Route)>,
 }
 
 impl RealRunner {
@@ -134,7 +136,9 @@ impl RealRunner {
 impl ToolRunner for RealRunner {
     fn preview(&mut self, call: &Call, folder: &Path) -> Result<Vec<Line>, String> {
         self.shown = None;
+        self.asked_route = None;
         if is_added(call.tool) {
+            self.asked_route = Some((call.tool.name.to_owned(), mcp::route(call)?));
             return Ok(mcp::preview(call));
         }
         let Some(change) = self.change(call, folder)? else {
@@ -160,7 +164,10 @@ impl ToolRunner for RealRunner {
             };
         }
         if is_added(call.tool) {
-            let job = mcp::job(call);
+            let job = match self.asked_route.take() {
+                Some((name, route)) if name == call.tool.name => mcp::job_on(call, route),
+                _ => mcp::job(call),
+            };
             return self.run(move |cancel| job?.run(cancel));
         }
         if call.tool.name == READ_SKILL {
@@ -210,6 +217,7 @@ impl ToolRunner for RealRunner {
 
     fn cancel(&mut self) -> Option<Outcome> {
         self.shown = None;
+        self.asked_route = None;
         let (receive, cancel) = self.running.take()?;
         cancel.store(true, Ordering::Relaxed);
         let saving = std::mem::take(&mut self.saving);
@@ -221,6 +229,7 @@ impl ToolRunner for RealRunner {
 
     fn new_question(&mut self) {
         self.shown = None;
+        self.asked_route = None;
         self.parts.forget();
         self.refused.clear();
         self.changed.clear();

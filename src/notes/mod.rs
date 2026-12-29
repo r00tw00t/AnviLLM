@@ -2,11 +2,13 @@
 //! fit it are added to the message.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use slint::ComponentHandle;
 
 use crate::app::{App, Shared};
+use crate::documents::{self, NEVER};
 use crate::files::File;
 use crate::projects::own_folder;
 use crate::storage::Storage;
@@ -24,22 +26,85 @@ pub struct Notes {
     pub on: bool,
     pub folder: PathBuf,
     library: Arc<Mutex<Library>>,
+    /// One reading at a time, so questions don't start another copy.
+    reading: Arc<AtomicBool>,
+    /// A read was asked for while one was running, so scan again before the callbacks.
+    pending: Arc<AtomicBool>,
+    /// Callbacks of reads asked for while one is running.
+    waiting: Arc<Mutex<Vec<Box<dyn FnOnce(usize) + Send>>>>,
 }
 
 impl Default for Notes {
     fn default() -> Self {
-        Self { on: false, folder: own_folder("notes"), library: Arc::default() }
+        Self { on: false, folder: own_folder("notes"), library: Arc::default(), reading: Arc::default(), pending: Arc::default(), waiting: Arc::default() }
     }
 }
 
 impl Notes {
     /// On a thread of its own. `done` gets the number of files and chats.
     fn read(&self, storage: Option<Storage>, done: impl FnOnce(usize) + Send + 'static) {
-        let (library, folder) = (self.library.clone(), self.folder.clone());
+        {
+            let mut waiting = self.waiting.lock().unwrap_or_else(|poison| poison.into_inner());
+            if self.reading.load(Ordering::SeqCst) {
+                waiting.push(Box::new(done));
+                self.pending.store(true, Ordering::SeqCst);
+                return;
+            }
+            self.reading.store(true, Ordering::SeqCst);
+        }
+        let (library, folder, reading, queue, pending) = (
+            self.library.clone(),
+            self.folder.clone(),
+            self.reading.clone(),
+            self.waiting.clone(),
+            self.pending.clone(),
+        );
         std::thread::spawn(move || {
-            if let Ok(mut library) = library.lock() {
-                refresh(&mut library, &folder, storage.as_ref(), true);
-                done(library.count());
+            struct Over(Arc<AtomicBool>);
+            impl Drop for Over {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::SeqCst);
+                }
+            }
+            let mut over = Some(Over(reading));
+            let (count, queued) = loop {
+                // The lock is only held while the notes are read into memory, not while a document is opened.
+                let waiting = match library.lock() {
+                    Ok(mut library) => {
+                        let chats = storage.as_ref().map(Storage::chat_files).unwrap_or_default();
+                        library.awaiting(&folder, &chats, |path| storage.as_ref()?.title_and_text(path))
+                    }
+                    Err(_) => return,
+                };
+                let mut count = None;
+                for one in waiting {
+                    let text = documents::read(&one.path, &NEVER).ok().map(|document| document.text);
+                    match library.lock() {
+                        Ok(mut library) => {
+                            library.store_document(one, text);
+                            count = Some(library.count());
+                        }
+                        Err(_) => return,
+                    }
+                }
+                let count = match count {
+                    Some(count) => count,
+                    None => match library.lock() {
+                        Ok(library) => library.count(),
+                        Err(_) => return,
+                    },
+                };
+                let mut waiting = queue.lock().unwrap_or_else(|poison| poison.into_inner());
+                if pending.swap(false, Ordering::SeqCst) {
+                    drop(waiting);
+                    continue;
+                }
+                drop(over.take());
+                break (count, std::mem::take(&mut *waiting));
+            };
+            done(count);
+            for call in queued {
+                call(count);
             }
         });
     }

@@ -73,6 +73,19 @@ fn the_users_words_stay_as_they_were() {
     assert_eq!(markdown("one\ntwo\n\nthree\n"), "one  \ntwo\n\nthree");
     assert_eq!(markdown("title\n---\n<div> and `<div>` 1 < 2"), "title  \n\\---  \n\\<div> and `<div>` 1 < 2");
     assert_eq!(markdown("see\n```\n# a <b>\n  c\n```\nend"), "see\n```\n# a <b>\n  c\n```\nend");
+    let plain = user_text::plain;
+    assert_eq!(plain("__init__"), "\\_\\_init\\_\\_");
+    assert_eq!(
+        (plain("> literal"), plain("- item"), plain("1. one"), plain("+ x")),
+        ("\\> literal".to_owned(), "\\- item".to_owned(), "1\\. one".to_owned(), "\\+ x".to_owned())
+    );
+    assert_eq!(plain("a &lt; b"), "a \\&lt; b");
+    assert_eq!(plain("`` `<b>` ``"), "`` `<b>` ``", "a valid code span is untouched");
+    assert_eq!(plain("` <b>hello</b>"), "\\` \\<b>hello\\</b>", "a lone backtick doesn't hide markup");
+    assert_eq!(markdown("    some_name = 1\n    C:\\Users\\a"), "    some_name = 1\n    C:\\Users\\a", "indented code stays as written");
+    assert_eq!(markdown("`one\ntwo`"), "`one  \ntwo`", "a code span may go on to the next line");
+    assert_eq!(markdown("`one\ntwo"), "\\`one  \ntwo", "an unmatched one still stays a letter");
+    assert_eq!(markdown("`a_b\nc`"), "`a_b  \nc`", "the content of a multi-line code span stays as written");
 }
 
 #[test]
@@ -110,6 +123,11 @@ fn paths_do_not_say_who_the_user_is() {
     // A folder around the user's own one doesn't uncover the name.
     assert_eq!(Private::new(Some("/home/ann".into()), Some("/home".into())).shorten("/home/ann/a"), "~/a");
     assert_eq!(Private::new(Some("/".into()), None).shorten("/etc"), "/etc");
+    let unc = Private::new(Some(PathBuf::from(r"\\server\users\ann")), None);
+    assert_eq!(unc.shorten(r"\\server\users\ann\project"), r"~\project");
+    assert_eq!(unc.shorten(r"\\server\users\ann_backup"), r"\\server\users\ann_backup");
+    assert_eq!(unc.shorten(r"\\server\users\ann-old\x"), r"\\server\users\ann-old\x");
+    assert_eq!(Private::new(Some("/home/ann".into()), None).shorten("/home/ann.bak/x"), "/home/ann.bak/x");
 }
 
 #[test]

@@ -21,7 +21,7 @@ pub(super) fn end_of_example(text: &str, paragraph: usize, at: usize, complete: 
     }
     let mut rest = &text[at..];
     while let Some(body) = rest.trim_start().strip_prefix(OPEN) {
-        let (call, end) = read_call(body, false);
+        let (call, end, _) = read_call(body, false, true);
         if call.is_none() {
             // Until its end is there, it can be either.
             return (!complete).then_some(text.len());
@@ -85,6 +85,7 @@ mod tests {
             format!("Like `{EDIT}`"),
             format!("Like ` {EDIT} ` here."),
             format!("Like `\n{EDIT}\n`"),
+            format!("Like `\n    example\n{EDIT}\n`"),
             format!("Like `so: {EDIT}\n{EDIT}`."),
             format!("I use `x`, then `call: {EDIT}`"),
             format!("``` {one_line}```"),

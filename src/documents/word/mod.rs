@@ -30,21 +30,35 @@ pub fn read(bytes: &[u8]) -> Result<Document, String> {
     let mut zip = Zip::open(bytes).ok_or("it is not a Word file, or it is damaged")?;
     let main = main_part(&mut zip);
     let folder = main.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let mut part = |name: &str| zip.text(&format!("{folder}/{name}")).unwrap_or_default();
-    let styles = Styles::read(&part("styles.xml"));
-    let numbers = Numbers::read(&part("numbering.xml"));
+    let mut part = |name: &str| zip.text(&format!("{folder}/{name}"));
+    let styles = Styles::read(&part("styles.xml").unwrap_or_default());
+    let numbers = Numbers::read(&part("numbering.xml").unwrap_or_default());
     let mut notes = Vec::new();
-    for (name, letter) in [("footnotes.xml", ""), ("endnotes.xml", "e")] {
-        notes.extend(body::notes(&part(name), &styles).into_iter().map(|(id, text)| (format!("{letter}{id}"), text)));
+    let mut note_whole = HashMap::new();
+    let mut notes_part = [true, true];
+    for (at, (name, letter)) in [("footnotes.xml", ""), ("endnotes.xml", "e")].into_iter().enumerate() {
+        let Some(text) = part(name) else {
+            notes_part[at] = false;
+            continue;
+        };
+        let (found, whole) = body::notes(&text, &styles);
+        notes_part[at] = whole;
+        for (id, text, whole) in found {
+            let id = format!("{letter}{id}");
+            note_whole.insert(id.clone(), whole);
+            notes.push((id, text));
+        }
     }
     let notes: HashMap<String, String> = notes.into_iter().collect();
     let text = zip.text(&main).ok_or("it is damaged, or too large to read")?;
     let mut body = Body::new(&styles, numbers);
-    let whole = body.read(&text);
+    let body_whole = body.read(&text);
     let used = body.notes_used();
+    let notes_whole = used.iter().all(|id| notes_part[usize::from(id.starts_with('e'))] && note_whole.get(id).copied().unwrap_or(true));
+    let whole = body_whole && notes_whole;
     let mut text = body.end();
     for id in used {
-        if let Some(note) = notes.get(&id) {
+        if let Some(note) = notes.get(&id).filter(|note| !note.is_empty()) {
             super::tidy::wrap(&format!("[^{id}]: {note}"), "  ", &mut text);
         }
     }

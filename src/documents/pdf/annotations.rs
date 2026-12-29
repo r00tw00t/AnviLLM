@@ -34,7 +34,7 @@ pub fn matrix_of(drawing: &Dict) -> Matrix {
     drawing.get::<[f64; 6]>("Matrix").map_or(Matrix::SAME, Matrix)
 }
 
-/// Text outside of the drawing is UTF-16, UTF-8 with a mark, or nearly Latin-1.
+/// Text outside of the drawing is UTF-16, UTF-8 with a mark, or PDFDocEncoding.
 pub fn text_from(bytes: &[u8]) -> String {
     match bytes {
         [0xFE, 0xFF, rest @ ..] => {
@@ -42,6 +42,32 @@ pub fn text_from(bytes: &[u8]) -> String {
             String::from_utf16_lossy(&units)
         }
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        _ => bytes.iter().map(|&byte| char::from(byte)).collect(),
+        _ => bytes.iter().map(|&byte| pdf_document(byte)).collect(),
+    }
+}
+
+const ACCENTS: &str = "˘ˇˆ˙˝˛˚˜";
+const INNER: &str = "•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž";
+
+fn pdf_document(byte: u8) -> char {
+    match byte {
+        0x18..=0x1F => ACCENTS.chars().nth(usize::from(byte) - 0x18).unwrap_or(char::from(byte)),
+        0x7F | 0x9F => '\u{FFFD}',
+        0x80..=0x9E => INNER.chars().nth(usize::from(byte) - 0x80).unwrap_or(char::from(byte)),
+        0xA0 => '€',
+        _ => char::from(byte),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_from;
+
+    #[test]
+    fn unmarked_text_uses_pdf_document_encoding() {
+        assert_eq!(text_from(b"\x80"), "\u{2022}", "a bullet is not a removed control letter");
+        assert_eq!(text_from(b"\x18"), "\u{2D8}");
+        assert_eq!(text_from(b"\xA0"), "€");
+        assert_eq!(text_from(b"plain"), "plain");
     }
 }

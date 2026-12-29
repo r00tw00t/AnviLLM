@@ -17,16 +17,19 @@ pub struct Saved {
     pub servers: Vec<Server>,
 }
 
-/// Nothing there is the usual case. A file that can't be read is not written over: it is put aside.
-pub fn load(folder: &Path) -> Saved {
+/// Nothing there is the usual case. A file that can't be read is not written over: it is put aside,
+/// or reported so that nothing is saved over it.
+pub fn load(folder: &Path) -> Result<Saved, String> {
     let file = folder.join(FILE);
-    match std::fs::read(&file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-            let _ = std::fs::rename(&file, folder.join("mcp.broken.json"));
-            Saved::default()
-        }),
-        Err(_) => Saved::default(),
-    }
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Saved::default()),
+        Err(error) => return Err(format!("{} can't be read: {error}", file.display())),
+    };
+    Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        let _ = std::fs::rename(&file, folder.join("mcp.broken.json"));
+        Saved::default()
+    }))
 }
 
 /// Write beside the old file and swap them, so a crash never leaves half a file.

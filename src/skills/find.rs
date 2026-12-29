@@ -32,7 +32,7 @@ pub fn all(folder: &Path) -> (Vec<Skill>, String) {
         Err(error) => return (Vec::new(), format!("The folder can't be read: {error}")),
     };
     let mut names: Vec<_> = entries.flatten().filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path()))).collect();
-    names.retain(|(name, _)| !name.starts_with('.'));
+    names.retain(|(name, path)| !name.starts_with('.') && can_show(name, path));
     names.sort();
     let too_many = names.len() > MOST;
     names.truncate(MOST);
@@ -47,6 +47,16 @@ pub fn all(folder: &Path) -> (Vec<Skill>, String) {
     (skills, problem)
 }
 
+/// Whether this entry can make a line in the settings at all.
+fn can_show(name: &str, path: &Path) -> bool {
+    let Ok(kind) = path.symlink_metadata().map(|about| about.file_type()) else { return false };
+    kind.is_symlink() || kind.is_dir() || packed(name)
+}
+
+fn packed(name: &str) -> bool {
+    [".zip", ".skill"].iter().any(|ending| name.to_lowercase().ends_with(ending))
+}
+
 /// `None` for something that was never meant to be a skill.
 fn one(folder: String, path: PathBuf) -> Option<Skill> {
     let kind = path.symlink_metadata().ok()?.file_type();
@@ -56,8 +66,7 @@ fn one(folder: String, path: PathBuf) -> Option<Skill> {
         return wrong("This is a link to another location. Copy the folder itself here.");
     }
     if !kind.is_dir() {
-        let packed = [".zip", ".skill"].iter().any(|ending| skill.folder.to_lowercase().ends_with(ending));
-        return if packed { wrong("Unpack it first. A skill is a folder.") } else { None };
+        return if packed(&skill.folder) { wrong("Unpack it first. A skill is a folder.") } else { None };
     }
     let text = match read::whole(&skill.path, FILE) {
         Ok(text) => text,

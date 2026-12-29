@@ -11,15 +11,23 @@ pub enum Event<'a> {
 
 pub struct Reader<'a> {
     rest: &'a str,
+    broken: bool,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(text: &'a str) -> Self {
-        Self { rest: text }
+        Self { rest: text, broken: false }
+    }
+
+    pub fn broken(&self) -> bool {
+        self.broken
     }
 
     fn until(&mut self, end: &str) -> Option<&'a str> {
-        let at = self.rest.find(end)?;
+        let Some(at) = self.rest.find(end) else {
+            self.broken = true;
+            return None;
+        };
         let found = &self.rest[..at];
         self.rest = &self.rest[at + end.len()..];
         Some(found)
@@ -28,7 +36,7 @@ impl<'a> Reader<'a> {
     /// What stands in a tag. A value can have a `>` in it.
     fn tag(&mut self) -> Option<&'a str> {
         let mut quote = None;
-        let end = self.rest.bytes().position(|byte| match quote {
+        let Some(end) = self.rest.bytes().position(|byte| match quote {
             Some(open) => {
                 if byte == open {
                     quote = None;
@@ -40,7 +48,10 @@ impl<'a> Reader<'a> {
                 false
             }
             None => byte == b'>',
-        })?;
+        }) else {
+            self.broken = true;
+            return None;
+        };
         let tag = &self.rest[..end];
         self.rest = &self.rest[end + 1..];
         Some(tag)
@@ -72,6 +83,7 @@ impl<'a> Iterator for Reader<'a> {
             } else if self.rest.starts_with('?') {
                 self.until("?>")?;
             } else if self.rest.starts_with('!') {
+                self.broken = true;
                 self.rest = "";
             } else if let Some(rest) = self.rest.strip_prefix('/') {
                 self.rest = rest;

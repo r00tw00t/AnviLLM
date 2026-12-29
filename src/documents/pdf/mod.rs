@@ -38,7 +38,7 @@ pub fn read(bytes: Vec<u8>) -> Result<Document, String> {
     let mut reader = Reader::new(until);
     let (mut text, mut more) = (String::new(), false);
     for (at, page) in pages.iter().enumerate() {
-        if Instant::now() > until || text.len() > MOST_TEXT {
+        if Instant::now() > until || text.len() > MOST_TEXT || reader.stopped || reader.cut {
             more = true;
             break;
         }
@@ -50,12 +50,21 @@ pub fn read(bytes: Vec<u8>) -> Result<Document, String> {
     }
     let (letters, unknown) = (reader.letters, reader.unknown);
     if letters == 0 {
-        return Err("it has no text, only pictures of pages, as from a scanner. Add the pages you need as pictures instead".to_owned());
+        return Err(no_text(reader.cut, reader.stopped));
     }
     if unknown * 2 > letters {
         return Err("its fonts don't say which letters they show, so its text can't be read. Add the pages you need as pictures instead".to_owned());
     }
     text.truncate(text.trim_end().len());
     text.push('\n');
-    Ok(Document { text, pages: Some(pages.len()), more: more || reader.stopped })
+    Ok(Document { text, pages: Some(pages.len()), more: more || reader.stopped || reader.cut })
+}
+
+/// Why no letters were found, when there were none.
+fn no_text(cut: bool, stopped: bool) -> String {
+    match (cut, stopped) {
+        (true, _) => "it is too deeply nested or too large to read here, and no text was reached. Save the pages you need as a smaller file".to_owned(),
+        (false, true) => "reading it took too long or was too large, and no text was reached. Try again, or add the pages you need as pictures instead".to_owned(),
+        (false, false) => "it has no text, only pictures of pages, as from a scanner. Add the pages you need as pictures instead".to_owned(),
+    }
 }
