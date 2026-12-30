@@ -53,6 +53,8 @@ pub fn prepare(copies: Option<&Path>, change: &Change, last: Option<Undo>) -> Op
     let copy = crate::storage::new_id();
     if let Some(old) = &old {
         copies::write(copies, &copy, Side::Before, old.as_bytes()).ok()?;
+    } else {
+        copies::check_after(copies, &copy, new.as_bytes()).ok()?;
     }
     let name = change.place.name.clone();
     let folder = change.place.root.clone();

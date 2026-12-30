@@ -158,6 +158,8 @@ struct SavedCall {
     changes: Vec<Line>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undo: Option<Undo>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    undo_copy_failed: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -249,6 +251,7 @@ impl From<&Activity> for SavedCall {
             result: activity.result.clone(),
             changes: activity.changes.clone(),
             undo: activity.undo.clone(),
+            undo_copy_failed: activity.undo_copy_failed,
         }
     }
 }
@@ -262,6 +265,7 @@ impl From<SavedCall> for Activity {
         activity.result = saved.result;
         activity.changes = saved.changes;
         activity.undo = saved.undo;
+        activity.undo_copy_failed = saved.undo_copy_failed;
         activity
     }
 }

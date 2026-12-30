@@ -242,10 +242,12 @@ an answer, on the line that changed it last, as soon as the answer is done.
 
 ## Undo a change to a file
 
-Below an answer that wrote or edited files stands one line, such as "8 files changed", with "Undo" beside it. That takes
-back all the answer did to them. A click on the words shows the files, each with an "Undo" of its own. A file that the
+Below an answer, a line such as "8 files changed" lists how many files you can undo. "Undo" takes back the changes
+to those files. A click on the words shows the files, each with an "Undo" of its own. A file that the
 model made goes away. "Redo" puts the changes back. Both still work after a restart.
 
+- If AnviLLM couldn't keep an undo copy, the change is still saved. The chat says "can't undo (no copy)"
+  beside that change. You can still undo the other changes that have copies.
 - With several answers that changed the same file, undo the newest first.
 - A file that you or another program has changed since then is left alone, and the window says so. The others are undone.
 - With your next message the model hears what was undone or put back.

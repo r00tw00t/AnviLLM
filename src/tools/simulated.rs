@@ -64,7 +64,13 @@ impl SimulatedRunner {
             self.look(call)
         };
         let worked = result.is_ok();
-        Outcome { worked, for_model: result.unwrap_or_else(|error| error), changes, undo: None }
+        Outcome {
+            worked,
+            for_model: result.unwrap_or_else(|error| error),
+            changes,
+            undo: None,
+            undo_copy_failed: false,
+        }
     }
 
     /// Calls that only read, and the pretended commands.

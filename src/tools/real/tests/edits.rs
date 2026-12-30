@@ -85,6 +85,7 @@ fn a_wrong_word_is_shown_with_the_real_lines() {
     // What it shows can be copied and then works.
     let shown = said.split_once("Lines 2 to 6:\n").unwrap().1.to_owned();
     let mut project = Project::new(&[("a.html", PAGE)]);
+    project.runner.copies = Some(project.around.join("copies"));
     assert!(project.good("edit_file", &edit(&shown, "x")).ends_with("lines."));
 
     assert!(refused(PAGE, "    light.intensity = 3;", "x").contains("line 11:"));

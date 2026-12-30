@@ -89,7 +89,13 @@ impl ToolRunner for AtOnce {
     }
     fn start(&mut self, _: &Call, _: &Path) {}
     fn poll(&mut self) -> Option<Outcome> {
-        Some(Outcome { worked: self.worked, for_model: "Now change a.txt.".to_owned(), changes: Vec::new(), undo: None })
+        Some(Outcome {
+            worked: self.worked,
+            for_model: "Now change a.txt.".to_owned(),
+            changes: Vec::new(),
+            undo: None,
+            undo_copy_failed: false,
+        })
     }
     fn cancel(&mut self) -> Option<Outcome> {
         None

@@ -1,7 +1,7 @@
 //! The old versions of changed files, in a folder beside the chats. They go with their chat, and
 //! when they are old or take too much room.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,6 +42,16 @@ pub fn write(folder: &Path, copy: &str, side: Side, bytes: &[u8]) -> io::Result<
     let file = file(folder, copy, side)?;
     std::fs::create_dir_all(folder)?;
     std::fs::write(file, bytes)
+}
+
+/// Undo must save the new file for Redo before removing it. Try that write now,
+/// but keep no extra copy until the user actually undoes the change.
+pub(super) fn check_after(folder: &Path, copy: &str, bytes: &[u8]) -> io::Result<()> {
+    let path = file(folder, copy, Side::After)?;
+    std::fs::create_dir_all(folder)?;
+    let written = std::fs::File::create_new(&path)?.write_all(bytes);
+    std::fs::remove_file(path)?;
+    written
 }
 
 pub fn read(folder: &Path, copy: &str, side: Side) -> io::Result<Vec<u8>> {

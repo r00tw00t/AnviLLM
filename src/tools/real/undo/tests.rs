@@ -19,11 +19,23 @@ fn project(files: &[(&str, &str)]) -> Project {
 fn write_file(project: &mut Project, name: &str, content: &str) -> Undo {
     let outcome = project.run("write_file", &[("path", name), ("mode", "replace"), ("content", content)]);
     assert!(outcome.worked, "{}", outcome.for_model);
+    assert!(!outcome.undo_copy_failed && !outcome.for_model.contains("can't be undone"));
     outcome.undo.unwrap()
 }
 
 fn flip(project: &Project, undo: &mut Undo) -> Result<(), String> {
     turn_in(Some(&copies(project)), undo, &project.folder)
+}
+
+#[test]
+fn an_append_without_copy_storage_still_succeeds_and_warns() {
+    let mut project = Project::new(&[("a.txt", "old\n")]);
+    let args = [("path", "a.txt"), ("mode", "append"), ("content", "new")];
+    let saved = project.run("write_file", &args);
+    assert!(saved.worked && saved.undo.is_none() && saved.undo_copy_failed);
+    assert_eq!(project.read("a.txt"), "old\nnew\n");
+    assert!(saved.for_model.starts_with("Saved a.txt"));
+    assert!(saved.for_model.contains("can't be undone"));
 }
 
 #[test]
@@ -43,6 +55,10 @@ fn a_new_file_goes_away_and_comes_back() {
     let mut project = project(&[]);
     let mut undo = write_file(&mut project, "new/a.txt", "hello");
     assert!(undo.made_it());
+    assert!(std::fs::read_dir(copies(&project))
+        .unwrap()
+        .next()
+        .is_none());
     flip(&project, &mut undo).unwrap();
     assert!(!project.folder.join("new/a.txt").exists());
     // As after a restart.

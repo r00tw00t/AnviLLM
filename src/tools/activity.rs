@@ -42,6 +42,7 @@ pub struct Activity {
     pub changes: Vec<Line>,
     /// For a change that can be taken back.
     pub undo: Option<Undo>,
+    pub undo_copy_failed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,7 +62,14 @@ pub enum Answer {
 
 impl Activity {
     pub fn new(call: Result<Call, Broken>) -> Self {
-        Self { call, state: State::Waiting, result: String::new(), changes: Vec::new(), undo: None }
+        Self {
+            call,
+            state: State::Waiting,
+            result: String::new(),
+            changes: Vec::new(),
+            undo: None,
+            undo_copy_failed: false,
+        }
     }
 
     /// One line for the chat: "Read src/main.rs".
@@ -73,6 +81,9 @@ impl Activity {
         let label = match self.state {
             State::Waiting | State::Running => format!("{} {subject}", tool.doing),
             State::Asking => format!("AnviLLM wants to {} {}", tool.wish, call.whole_subject()),
+            State::Done if self.undo_copy_failed => {
+                format!("{} {subject} · can't undo (no copy)", tool.done)
+            }
             State::Done => format!("{} {subject}", tool.done),
             State::Failed => format!("{} {subject}", tool.failed),
             State::Denied => format!("Not allowed to {} {subject}", tool.wish),
@@ -106,6 +117,7 @@ impl Activity {
         self.end(if outcome.worked { State::Done } else { State::Failed }, &outcome.for_model);
         self.changes = outcome.changes;
         self.undo = outcome.undo;
+        self.undo_copy_failed = outcome.undo_copy_failed;
     }
 }
 

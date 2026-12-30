@@ -112,8 +112,17 @@ impl RealRunner {
             let undo = undo::prepare(copies.as_deref(), &change, last);
             let result = change.save();
             let lines = if result.is_ok() { compare(change.old(), &change.new) } else { Vec::new() };
-            let undo = undo.filter(|_| result.is_ok());
-            Outcome { undo, ..outcome(result, lines) }
+            let mut saved = outcome(result, lines);
+            if saved.worked {
+                saved.undo_copy_failed = undo.is_none();
+                saved.undo = undo;
+                if saved.undo_copy_failed {
+                    saved
+                        .for_model
+                        .push_str(" No copy was kept, so this change can't be undone.");
+                }
+            }
+            saved
         });
     }
 }
@@ -230,7 +239,13 @@ impl ToolRunner for RealRunner {
 
 fn outcome(result: Result<String, String>, changes: Vec<Line>) -> Outcome {
     let worked = result.is_ok();
-    Outcome { worked, for_model: result.unwrap_or_else(|reason| reason), changes, undo: None }
+    Outcome {
+        worked,
+        for_model: result.unwrap_or_else(|reason| reason),
+        changes,
+        undo: None,
+        undo_copy_failed: false,
+    }
 }
 
 /// A number the model may have left out.

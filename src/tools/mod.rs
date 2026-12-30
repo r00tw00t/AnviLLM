@@ -79,6 +79,8 @@ pub struct Outcome {
     pub changes: Vec<Line>,
     /// For a change that can be taken back.
     pub undo: Option<Undo>,
+    /// A real file was saved, but its undo copy could not be kept.
+    pub undo_copy_failed: bool,
 }
 
 #[cfg(test)]
