@@ -34,11 +34,15 @@ fn place(list: Option<&List>) -> Option<usize> {
 
 /// The model to start with. The one on this computer is not even begun to load when it is another.
 pub fn at_start(list: Option<&List>) -> (Option<usize>, Box<dyn Model>) {
+    start_with(list, engine::simulation_requested())
+}
+
+fn start_with(list: Option<&List>, simulated: bool) -> (Option<usize>, Box<dyn Model>) {
     // Whoever asks for prepared replies must not reach a service.
-    let at = place(list).filter(|_| !std::env::args().any(|argument| argument == "--simulated"));
+    let at = place(list).filter(|_| !simulated);
     match (at, list) {
         (Some(at), Some(list)) => (Some(at), connect(list.cloud[at].clone())),
-        _ => (None, engine::chosen()),
+        _ => (None, engine::local_model(simulated)),
     }
 }
 
@@ -71,6 +75,28 @@ mod tests {
         let list = List { chosen: None, ..list("http://localhost:1234/v1") };
         let (at, model) = at_start(Some(&list));
         assert!(at.is_none() && model.cloud().is_none());
+        assert_eq!(
+            model.simulated(),
+            !cfg!(any(feature = "local-server", feature = "strata"))
+        );
+    }
+
+    #[test]
+    fn simulated_replies_take_precedence_even_with_a_saved_choice() {
+        let saved = list("https://example.org/v1");
+        for choice in [None, Some(&saved)] {
+            let (at, model) = start_with(choice, true);
+            assert_eq!(at, None);
+            assert!(model.simulated());
+        }
+    }
+
+    #[test]
+    fn a_normal_start_uses_the_saved_service() {
+        let saved = list("https://example.org/v1");
+        let (at, model) = start_with(Some(&saved), false);
+        assert_eq!(at, Some(1));
+        assert_eq!(model.origin(), Some(saved.cloud[1].origin()));
     }
 
     #[test]

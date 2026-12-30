@@ -7,7 +7,7 @@
 mod connection;
 mod count;
 mod link;
-#[cfg(feature = "local-server")]
+#[cfg(all(feature = "local-server", any(not(feature = "strata"), test)))]
 mod local_server;
 mod prompt;
 mod request;
@@ -71,12 +71,19 @@ pub trait Model: Send + 'static {
 
 /// The model on this computer. `--simulated` gives the prepared replies in any build.
 pub fn chosen() -> Box<dyn Model> {
-    #[cfg(feature = "strata")]
-    if !std::env::args().any(|argument| argument == "--simulated") {
+    local_model(simulation_requested())
+}
+
+pub fn simulation_requested() -> bool {
+    std::env::args_os().any(|argument| argument == "--simulated")
+}
+
+pub fn local_model(simulated: bool) -> Box<dyn Model> {
+    if !simulated {
+        #[cfg(feature = "strata")]
         return Box::new(strata::Strata::beside_program());
+        #[cfg(all(feature = "local-server", not(feature = "strata")))]
+        return Box::new(local_server::LocalServer);
     }
-    #[cfg(feature = "local-server")]
-    return Box::new(local_server::LocalServer);
-    #[cfg(not(feature = "local-server"))]
     Box::new(scripted::Scripted::default())
 }
